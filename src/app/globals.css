@@ -1,0 +1,66 @@
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  @apply bg-navy-950 text-slate-200 antialiased;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Custom scrollbar — subtle, fits the dark theme */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #1f2c4d;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #2a3a63;
+  background-clip: padding-box;
+  border: 2px solid transparent;
+}
+
+@layer components {
+  .input-base {
+    @apply w-full rounded-lg border border-navy-700 bg-navy-850 px-3.5 py-2.5 text-sm text-slate-100
+      placeholder:text-slate-500 transition
+      focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/30;
+  }
+  .label-base {
+    @apply mb-1.5 block text-xs font-medium uppercase tracking-wide text-slate-400;
+  }
+  .panel {
+    @apply rounded-2xl border border-navy-700/70 bg-navy-900/80 shadow-card backdrop-blur;
+  }
+  .skeleton {
+    @apply relative overflow-hidden bg-navy-800;
+  }
+  .skeleton::after {
+    content: "";
+    @apply absolute inset-0 -translate-x-full animate-shimmer;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      rgba(255, 255, 255, 0.04),
+      transparent
+    );
+  }
+}

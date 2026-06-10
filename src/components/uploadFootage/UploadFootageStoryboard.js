@@ -1,0 +1,184 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useProject } from "@/lib/ProjectContext";
+import { useToast } from "@/components/ui/Toast";
+import { Button } from "@/components/ui/Button";
+import { StatusBadge } from "@/components/ui/Badge";
+
+// Props:
+//   onPreviewAll  — () => void
+//   onEdit        — (clip) => void: request to edit a clip
+//   onDuplicate   — (clip) => void: request to duplicate a clip
+export function UploadFootageStoryboard({ onPreviewAll, onEdit, onDuplicate }) {
+  const { clips, activeClipId, setActiveClipId, deleteClip, reorderClips } = useProject();
+  const toast = useToast();
+  const [dragId, setDragId] = useState(null);
+  const [overId, setOverId] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(null); // clipId to confirm deletion
+
+  const onDrop = async (targetId) => {
+    if (!dragId || dragId === targetId) {
+      setDragId(null);
+      setOverId(null);
+      return;
+    }
+    const ids = clips.map((c) => c.id);
+    const from = ids.indexOf(dragId);
+    const to = ids.indexOf(targetId);
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    setDragId(null);
+    setOverId(null);
+    try {
+      await reorderClips(ids);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const handleDelete = async (clipId) => {
+    setConfirmDelete(null);
+    try {
+      await deleteClip(clipId);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  return (
+    <aside className="flex min-h-0 flex-col border-l border-navy-800 bg-navy-900/40">
+      <div className="flex items-center justify-between px-4 py-3">
+        <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Storyboard</h2>
+        <span className="text-[11px] text-slate-500">{clips.length} clips</span>
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-2">
+        {clips.length === 0 ? (
+          <div className="mt-6 rounded-xl border border-dashed border-navy-700 px-4 py-8 text-center">
+            <p className="text-sm text-slate-400">No clips yet</p>
+            <p className="mt-1 text-xs text-slate-600">Upload an image to create your first clip.</p>
+          </div>
+        ) : (
+          clips.map((clip, i) => (
+            <div
+              key={clip.id}
+              draggable
+              onDragStart={() => setDragId(clip.id)}
+              onDragOver={(e) => { e.preventDefault(); setOverId(clip.id); }}
+              onDragLeave={() => setOverId((o) => (o === clip.id ? null : o))}
+              onDrop={() => onDrop(clip.id)}
+              onClick={() => setActiveClipId(clip.id)}
+              className={`group cursor-pointer rounded-xl border p-2.5 transition ${
+                activeClipId === clip.id
+                  ? "border-teal-500/50 bg-teal-500/5 shadow-glow"
+                  : "border-navy-700 bg-navy-850/60 hover:border-navy-600 hover:bg-navy-800"
+              } ${overId === clip.id ? "ring-2 ring-teal-500/40" : ""} ${
+                dragId === clip.id ? "opacity-40" : ""
+              }`}
+            >
+              <div className="flex gap-2.5">
+                {/* Index + drag handle */}
+                <div className="flex flex-col items-center gap-1 pt-0.5">
+                  <span className="text-[10px] font-semibold text-slate-500">
+                    {String(i + 1).padStart(2, "0")}
+                  </span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" className="cursor-grab text-slate-600" fill="currentColor">
+                    <circle cx="9" cy="6" r="1.5" />
+                    <circle cx="15" cy="6" r="1.5" />
+                    <circle cx="9" cy="12" r="1.5" />
+                    <circle cx="15" cy="12" r="1.5" />
+                    <circle cx="9" cy="18" r="1.5" />
+                    <circle cx="15" cy="18" r="1.5" />
+                  </svg>
+                </div>
+
+                {/* Thumbnail — shows source image for upload_footage clips */}
+                <div className="relative h-14 w-20 shrink-0 overflow-hidden rounded-lg border border-navy-700 bg-navy-900">
+                  {clip.sourceImageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={clip.sourceImageUrl} alt="" className="h-full w-full object-cover" />
+                  ) : clip.approvedImageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={clip.approvedImageUrl} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-lg text-navy-600">🎬</div>
+                  )}
+                  {clip.approvedVideoUrl && (
+                    <span className="absolute bottom-0.5 right-0.5 rounded bg-navy-950/80 px-1 text-[9px] text-teal-300">
+                      ▶ video
+                    </span>
+                  )}
+                </div>
+
+                {/* Meta */}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-medium text-slate-200">
+                    {clip.sceneLabel || `Scene ${i + 1}`}
+                  </p>
+                  <div className="mt-1">
+                    <StatusBadge status={clip.status} />
+                  </div>
+                  {clip.visiblePrompt && (
+                    <p className="mt-1 truncate text-[10px] text-teal-500">Prompt ready</p>
+                  )}
+                </div>
+              </div>
+
+              {/* Confirm-delete inline UI */}
+              {confirmDelete === clip.id ? (
+                <div className="mt-2 flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
+                  <span className="text-[11px] text-slate-400">Delete this clip?</span>
+                  <button onClick={() => handleDelete(clip.id)}
+                    className="rounded-md px-2 py-1 text-[11px] text-red-400 hover:bg-red-500/10">
+                    Yes, delete
+                  </button>
+                  <button onClick={() => setConfirmDelete(null)}
+                    className="rounded-md px-2 py-1 text-[11px] text-slate-400 hover:bg-navy-700">
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                /* Hover actions */
+                <div className="mt-2 flex items-center justify-end gap-1 opacity-0 transition group-hover:opacity-100">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); onEdit?.(clip); }}
+                    className="rounded-md px-1.5 py-1 text-[11px] text-slate-400 hover:bg-navy-700 hover:text-slate-100"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); onDuplicate?.(clip); }}
+                    className="rounded-md px-1.5 py-1 text-[11px] text-slate-400 hover:bg-navy-700 hover:text-slate-100"
+                  >
+                    Duplicate
+                  </button>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setConfirmDelete(clip.id); }}
+                    className="rounded-md px-1.5 py-1 text-[11px] text-slate-400 hover:bg-red-500/10 hover:text-red-400"
+                  >
+                    Delete
+                  </button>
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="border-t border-navy-800 p-3">
+        <Button
+          variant="outline"
+          size="lg"
+          className="w-full"
+          onClick={onPreviewAll}
+          disabled={!clips.some((c) => c.approvedVideoUrl || c.approvedImageUrl || c.sourceImageUrl)}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" className="mr-1.5">
+            <path d="M8 5v14l11-7z" />
+          </svg>
+          Preview All
+        </Button>
+      </div>
+    </aside>
+  );
+}
