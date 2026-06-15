@@ -66,7 +66,20 @@ export async function listProjects() {
     if (!f.endsWith(".json")) continue;
     try {
       const data = JSON.parse(await fs.readFile(path.join(DATA_DIR, f), "utf8"));
-      if (data?.project) projects.push(data.project);
+      if (!data?.project) continue;
+      const clips = data.clips || [];
+      // Use the first available clip image as the project thumbnail.
+      // Priority: approved image → source image (upload-to-footage) → latest draft image version.
+      let thumbnailUrl = null;
+      for (const clip of clips) {
+        const url =
+          clip.approvedImageUrl ||
+          clip.sourceImageUrl ||
+          clip.imageVersions?.[clip.imageVersions.length - 1]?.url ||
+          null;
+        if (url) { thumbnailUrl = url; break; }
+      }
+      projects.push(thumbnailUrl ? { ...data.project, thumbnailUrl } : data.project);
     } catch {
       /* skip corrupt file */
     }
@@ -131,11 +144,38 @@ export async function deleteProject(id) {
 
 // ---------------- Characters ----------------
 
+async function readPresetsMap() {
+  try {
+    const raw = await fs.readFile(
+      path.join(process.cwd(), "data", "presets.json"),
+      "utf8"
+    );
+    const list = JSON.parse(raw);
+    return Object.fromEntries(list.map((p) => [p.id, p]));
+  } catch {
+    return {};
+  }
+}
+
 export async function listCharacters(pid) {
   const data = await readFile(pid);
-  return (data?.characters || []).sort((a, b) =>
+  const chars = (data?.characters || []).sort((a, b) =>
     (a.createdAt || "").localeCompare(b.createdAt || "")
   );
+  // For preset characters, always resolve imageUrl/gcsPath/appearanceDescription
+  // from the current pool so re-uploads are reflected automatically.
+  const presetsMap = await readPresetsMap();
+  return chars.map((c) => {
+    if (c.presetOrGenerated !== "preset" || !c.presetId) return c;
+    const preset = presetsMap[c.presetId];
+    if (!preset) return c;
+    return {
+      ...c,
+      imageUrl: preset.imageUrl ?? c.imageUrl,
+      gcsPath: preset.gcsPath ?? c.gcsPath,
+      appearanceDescription: preset.appearanceDescription || c.appearanceDescription,
+    };
+  });
 }
 
 export async function findCharacterByName(pid, name) {
@@ -228,11 +268,10 @@ export function createClip(pid, payload) {
       scenario: payload.scenario || "",
       location: payload.location || null,
       customLocation: payload.customLocation || null,
-      clipLength: payload.clipLength || 5,
+      clipLength: payload.clipLength || 8,
       clipSize: payload.clipSize || null,
       promptText: payload.promptText || "",
-      // Duplicated clips carry settings but never media.
-      imageVersions: [],
+      imageVersions: Array.isArray(payload.imageVersions) ? payload.imageVersions : [],
       videoVersions: [],
       approvedImageUrl: null,
       approvedImageGcsPath: null,

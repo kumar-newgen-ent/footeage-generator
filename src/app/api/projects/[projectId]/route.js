@@ -15,7 +15,7 @@ export const GET = handler(async (_req, { params }) => {
   return ok(bundle);
 });
 
-const ALLOWED = ["name", "status", "clipSize", "styleLocked", "styleData"];
+const ALLOWED = ["name", "status", "clipSize", "styleLocked", "styleData", "imageStyleLock"];
 
 // PATCH /api/projects/:projectId — update project-level settings.
 export const PATCH = handler(async (req, { params }) => {

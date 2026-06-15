@@ -1,7 +1,7 @@
 import { ok, fail, handler, readJson } from "@/lib/http";
 import { PRESET_POOL, GENERATION_TIMEOUT_MS } from "@/lib/constants";
 import { generateImage } from "@/lib/geminiImage";
-import { uploadBuffer, exists, publicUrl, paths } from "@/lib/storage";
+import { uploadBuffer, getPoolUrl, setPoolUrl, paths } from "@/lib/storage";
 import { withTimeout } from "@/lib/withTimeout";
 
 export const dynamic = "force-dynamic";
@@ -14,12 +14,9 @@ export const POST = handler(async (req) => {
   const preset = PRESET_POOL.find((p) => p.id === presetId);
   if (!preset) return fail("Unknown preset", 404);
 
-  const storagePath = paths.poolImage(preset.id);
-
-  // Return cached image if it already exists.
-  if (await exists(storagePath)) {
-    return ok({ presetId, url: publicUrl(storagePath), cached: true });
-  }
+  // Return cached CDN URL if already generated.
+  const cached = await getPoolUrl(preset.id);
+  if (cached) return ok({ presetId, url: cached, cached: true });
 
   const prompt =
     `Professional corporate headshot portrait of a ${preset.role.toLowerCase()}: ${preset.appearance}. ` +
@@ -31,7 +28,8 @@ export const POST = handler(async (req) => {
     "preset image generation"
   );
 
-  const { url } = await uploadBuffer(storagePath, image.buffer, image.mime);
+  const { url } = await uploadBuffer(paths.poolImage(preset.id), image.buffer);
+  await setPoolUrl(preset.id, url);
 
   return ok({ presetId, url, cached: false });
 });

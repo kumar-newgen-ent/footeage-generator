@@ -99,16 +99,23 @@ function CardMenu({ onDelete }) {
 
 /* Small pill badge shown on each project card. */
 function TypeBadge({ type }) {
-  const isUpload = type === PROJECT_TYPE.UPLOAD_TO_FOOTAGE;
+  if (type === PROJECT_TYPE.UPLOAD_TO_FOOTAGE) {
+    return (
+      <span className="inline-flex items-center rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-teal-300">
+        Upload
+      </span>
+    );
+  }
+  if (type === PROJECT_TYPE.QUICK_GENERATE) {
+    return (
+      <span className="inline-flex items-center rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-teal-300">
+        Quick
+      </span>
+    );
+  }
   return (
-    <span
-      className={
-        isUpload
-          ? "inline-flex items-center rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-teal-300"
-          : "inline-flex items-center rounded-md border border-slate-600/30 bg-slate-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400"
-      }
-    >
-      {isUpload ? "Upload" : "Series"}
+    <span className="inline-flex items-center rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-teal-300">
+      Series
     </span>
   );
 }
@@ -147,10 +154,10 @@ const TYPE_CARDS = [
     title: "Quick Generate",
     description:
       "Describe a scene in plain text and generate footage instantly. No character setup needed.",
-    badge: "Coming Soon",
+    badge: "Quick",
     badgeClass:
-      "border-slate-600/30 bg-slate-500/10 text-slate-500",
-    disabled: true,
+      "border-teal-500/30 bg-teal-500/10 text-teal-300",
+    disabled: false,
     icon: (
       <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <path
@@ -416,12 +423,18 @@ export default function HomePage() {
                           src={p.thumbnailUrl}
                           alt=""
                           className="h-full w-full object-cover"
+                          onError={(e) => {
+                            e.currentTarget.style.display = "none";
+                            e.currentTarget.nextSibling.style.display = "flex";
+                          }}
                         />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center">
-                          <FilmstripIcon className="h-10 w-10 text-slate-700" />
-                        </div>
-                      )}
+                      ) : null}
+                      <div
+                        className="flex h-full w-full items-center justify-center"
+                        style={p.thumbnailUrl ? { display: "none" } : undefined}
+                      >
+                        <FilmstripIcon className="h-10 w-10 text-slate-700" />
+                      </div>
                       <div className="absolute right-2 top-2">
                         <CardMenu onDelete={() => setConfirmDelete(p)} />
                       </div>

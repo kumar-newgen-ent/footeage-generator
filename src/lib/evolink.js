@@ -3,7 +3,7 @@ import sharp from "sharp";
 
 const API_BASE = "https://api.evolink.ai";
 const IMAGE_MODEL = "gpt-image-2";
-const VIDEO_MODEL = "wan2.7-image-to-video";
+const VIDEO_MODEL = "seedance-1.5-pro";
 const IMAGE_POLL_INTERVAL_MS = 4000;
 const IMAGE_POLL_TIMEOUT_MS = 90000;
 
@@ -102,8 +102,30 @@ export async function generateImage({ prompt, size = "16:9", seed }) {
 }
 
 /**
+ * Upload a JPEG buffer to ImgBB and return a publicly accessible URL.
+ * ImgBB gives plain HTTPS URLs that any model backend can fetch without auth.
+ */
+async function uploadToImgBB(jpegBuffer) {
+  const key = process.env.IMGBB_API_KEY;
+  if (!key) throw new Error("IMGBB_API_KEY not configured");
+  const base64 = jpegBuffer.toString("base64");
+  const body = new URLSearchParams({ image: base64 });
+  const res = await fetch(`https://api.imgbb.com/1/upload?key=${key}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`ImgBB upload failed (${res.status}): ${text}`);
+  const data = JSON.parse(text);
+  const url = data?.data?.url;
+  if (!url) throw new Error(`ImgBB returned no URL: ${text}`);
+  console.log("[evolink] imgbb upload OK, url:", url);
+  return url;
+}
+
+/**
  * Upload a JPEG buffer to EvoLink's files CDN and return a hosted URL.
- * Using EvoLink's own CDN guarantees their video processors can reach it.
  */
 async function uploadToEvoLinkFiles(jpegBuffer) {
   const base64 = jpegBuffer.toString("base64");
@@ -120,16 +142,27 @@ async function uploadToEvoLinkFiles(jpegBuffer) {
   const data = JSON.parse(text);
   const url = data?.data?.file_url;
   if (!url) throw new Error(`EvoLink file upload returned no URL: ${text}`);
-  console.log("[evolink] file upload OK, url:", url);
+  console.log("[evolink] evolink CDN upload OK, url:", url);
   return url;
 }
 
 /**
- * Start a Kling v3 image-to-video generation.
- *
- * EvoLink's Kling model requires a publicly accessible HTTPS URL.
- * We upload to ImgBB first to get that URL.
- *
+ * Convert any image buffer to JPEG and upload to a publicly accessible URL.
+ * Tries ImgBB first, falls back to EvoLink CDN.
+ * @param {Buffer} imageBuffer
+ * @returns {Promise<string>} public URL
+ */
+export async function uploadBufferToPublicUrl(imageBuffer) {
+  const jpegBuffer = await sharp(imageBuffer).jpeg({ quality: 90 }).toBuffer();
+  try {
+    return await uploadToImgBB(jpegBuffer);
+  } catch (err) {
+    console.warn("[evolink] imgbb upload failed, trying EvoLink CDN:", err.message);
+    return await uploadToEvoLinkFiles(jpegBuffer);
+  }
+}
+
+/**
  * @param {{ promptImage:string, promptText?:string, size?:string, durationSeconds?:number }} opts
  * @returns {Promise<string>} task id to poll.
  */
@@ -137,23 +170,35 @@ export async function startVideoGeneration({
   promptImage,
   promptText,
   size = "16:9",
-  durationSeconds = 5,
+  durationSeconds = 8,
 }) {
   if (!promptImage) throw new Error("A source image is required");
 
-  // Convert to JPEG buffer first, then upload to ImgBB for a public URL.
+  // Convert to JPEG, ensure minimum 1280px wide so Seedance has enough resolution.
   let imageUrl;
   try {
     const match = /^data:([^;]+);base64,(.+)$/s.exec(promptImage);
     const srcBuffer = match
       ? Buffer.from(match[2], "base64")
       : Buffer.from(promptImage, "base64");
-    const jpegBuffer = await sharp(srcBuffer).jpeg({ quality: 90 }).toBuffer();
+
+    const meta = await sharp(srcBuffer).metadata();
+    const tooSmall = (meta.width || 0) < 1280 || (meta.height || 0) < 720;
+    const jpegBuffer = await sharp(srcBuffer)
+      .resize(tooSmall ? { width: 1280, height: 720, fit: "inside", withoutEnlargement: false } : undefined)
+      .jpeg({ quality: 90 })
+      .toBuffer();
     console.log("[evolink] converted image to JPEG, size:", jpegBuffer.length);
-    imageUrl = await uploadToEvoLinkFiles(jpegBuffer);
+
+    // Use ImgBB (genuinely public URL) as primary host — EvoLink CDN as fallback.
+    try {
+      imageUrl = await uploadToImgBB(jpegBuffer);
+    } catch (imgbbErr) {
+      console.warn("[evolink] ImgBB upload failed, falling back to EvoLink CDN:", imgbbErr.message);
+      imageUrl = await uploadToEvoLinkFiles(jpegBuffer);
+    }
   } catch (err) {
     console.warn("[evolink] image hosting failed:", err.message);
-    // Last-resort: send data URI directly (will likely fail but worth trying)
     imageUrl = promptImage;
   }
 
@@ -165,6 +210,8 @@ export async function startVideoGeneration({
       prompt: (promptText || "Subtle, natural, cinematic motion.").slice(0, 2000),
       image_urls: [imageUrl],
       duration: mapDuration(durationSeconds),
+      quality: "1080p",
+      generate_audio: false,
     }),
   });
   if (!res.ok) {
@@ -179,12 +226,24 @@ export async function startVideoGeneration({
 
 /**
  * Poll a video task once (non-blocking — caller loops client-side).
+ * Hard 10s timeout per poll so EvoLink long-polling doesn't hit Cloudflare's 524.
  * @returns {Promise<{done:boolean, video?:{url:string}}>}
  */
 export async function pollVideoOperation(taskId) {
-  const res = await fetch(`${API_BASE}/v1/tasks/${taskId}`, {
-    headers: { Authorization: `Bearer ${apiKey(true)}` },
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  let res;
+  try {
+    res = await fetch(`${API_BASE}/v1/tasks/${taskId}`, {
+      headers: { Authorization: `Bearer ${apiKey(true)}` },
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err.name === "AbortError") return { done: false }; // still processing, retry next tick
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`EvoLink video poll failed (${res.status}): ${text}`);

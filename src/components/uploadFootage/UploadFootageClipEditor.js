@@ -10,7 +10,18 @@ const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_DESC = 500;
 const POLL_INTERVAL_MS = 5000;
-const GEN_TIMEOUT_MS = 60000;
+const GEN_TIMEOUT_MS = 300000; // 5 min — Seedance 1.5 Pro 1080p takes 2–4 min
+
+function deduplicateVersionsByUrl(versions) {
+  const seen = new Set();
+  return (versions || [])
+    .filter((v) => {
+      if (!v.url || seen.has(v.url)) return false;
+      seen.add(v.url);
+      return true;
+    })
+    .map((v, i) => ({ ...v, version: i + 1 }));
+}
 
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
@@ -51,6 +62,10 @@ export function UploadFootageClipEditor({
   const pollIntervalRef = useRef(null);
   const genTimeoutRef = useRef(null);
   const videoRef = useRef(null);
+  // Prevents multiple concurrent in-flight poll responses from each processing a completion.
+  const pollDoneRef = useRef(false);
+  // Signals the videoVersions effect to jump to the newly-added last version.
+  const pendingJumpToLastRef = useRef(false);
 
   // — Step 1 / 2 state (initialized from editClip/duplicateLabel if provided) —
   const [step, setStep] = useState(() => (editClip ? 2 : 1));
@@ -73,14 +88,17 @@ export function UploadFootageClipEditor({
 
   // — Generation / review state —
   // genPhase: null | "generating" | "review" | "approved"
-  const [genPhase, setGenPhase] = useState(null);
+  // Start in "review" when opening a clip that already has generated videos.
+  const [genPhase, setGenPhase] = useState(() =>
+    (editClip?.videoVersions?.length ?? 0) > 0 ? "review" : null
+  );
   const [taskId, setTaskId] = useState(null);
   const [genTimedOut, setGenTimedOut] = useState(false);
   const [videoVersions, setVideoVersions] = useState(
-    () => editClip?.videoVersions || []
+    () => deduplicateVersionsByUrl(editClip?.videoVersions)
   );
   const [activeVersionIdx, setActiveVersionIdx] = useState(
-    () => Math.max(0, (editClip?.videoVersions?.length || 1) - 1)
+    () => Math.max(0, deduplicateVersionsByUrl(editClip?.videoVersions).length - 1)
   );
 
   // — Video player state —
@@ -97,6 +115,9 @@ export function UploadFootageClipEditor({
   // — Generation failure —
   const [genError, setGenError] = useState(null);
 
+  // Derived — must be before effects so it can be used as a dep.
+  const activeVideoUrl = videoVersions[activeVersionIdx]?.url || null;
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -105,14 +126,26 @@ export function UploadFootageClipEditor({
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reload video element when active version changes
+  // Reload the video element whenever the active URL changes (covers: new version added,
+  // user navigating with arrows, first version arriving). This replaces the old
+  // [activeVersionIdx] dep which failed to fire when the index stayed at 0.
   useEffect(() => {
     if (videoRef.current) {
       videoRef.current.load();
       setVideoPlaying(false);
       setVideoProgress(0);
     }
-  }, [activeVersionIdx]);
+  }, [activeVideoUrl]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // After a new version is appended, jump activeVersionIdx to the last entry.
+  // We can't call setActiveVersionIdx inside the setVideoVersions updater (side-effect
+  // in a pure function), so we use a ref flag and this effect instead.
+  useEffect(() => {
+    if (pendingJumpToLastRef.current && videoVersions.length > 0) {
+      pendingJumpToLastRef.current = false;
+      setActiveVersionIdx(videoVersions.length - 1);
+    }
+  }, [videoVersions]);
 
   // ─── Polling helpers ────────────────────────────────────────────────────────
 
@@ -125,7 +158,10 @@ export function UploadFootageClipEditor({
 
   function startPolling(tid) {
     stopPolling();
+    pollDoneRef.current = false; // reset for this generation attempt
     pollIntervalRef.current = setInterval(async () => {
+      // If another in-flight response already handled completion, discard this one.
+      if (pollDoneRef.current) return;
       try {
         const res = await fetch("/api/generate/upload-footage", {
           method: "POST",
@@ -135,12 +171,16 @@ export function UploadFootageClipEditor({
         const json = await res.json().catch(() => ({}));
         if (!res.ok || !json.ok) throw new Error(json.error || "Generation failed — please try again");
         if (json.data.done) {
+          // Claim the completion. Any concurrent response that arrives after this
+          // point will hit the guard above and return without doing anything.
+          if (pollDoneRef.current) return;
+          pollDoneRef.current = true;
           stopPolling();
-          const { videoUrl, version, updatedClip } = json.data;
+          const { videoUrl, updatedClip } = json.data;
+          pendingJumpToLastRef.current = true;
           setVideoVersions((prev) => {
-            const next = [...prev, { version, url: videoUrl }];
-            setActiveVersionIdx(next.length - 1);
-            return next;
+            if (prev.some((v) => v.url === videoUrl)) return prev;
+            return [...prev, { version: prev.length + 1, url: videoUrl }];
           });
           if (updatedClip) {
             setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));
@@ -148,6 +188,7 @@ export function UploadFootageClipEditor({
           setGenPhase("review");
         }
       } catch (err) {
+        if (pollDoneRef.current) return;
         stopPolling();
         setGenError(err.message || "Something went wrong. Please try again.");
         setGenPhase("failed");
@@ -305,11 +346,11 @@ export function UploadFootageClipEditor({
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed to load placeholder");
-      const { videoUrl, version, updatedClip } = json.data;
+      const { videoUrl, updatedClip } = json.data;
+      pendingJumpToLastRef.current = true;
       setVideoVersions((prev) => {
-        const next = [...prev, { version, url: videoUrl, placeholder: true }];
-        setActiveVersionIdx(next.length - 1);
-        return next;
+        if (prev.some((v) => v.url === videoUrl)) return prev;
+        return [...prev, { version: prev.length + 1, url: videoUrl, placeholder: true }];
       });
       if (updatedClip) {
         setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));
@@ -429,15 +470,12 @@ export function UploadFootageClipEditor({
 
   // ─── Render ──────────────────────────────────────────────────────────────────
 
-  const activeVideoUrl = videoVersions[activeVersionIdx]?.url || null;
-
   if (genPhase === "approved") {
     return (
       <ApprovedScreen
         sceneLabel={sceneLabel}
-        onAddAnother={handleAddAnother}
-        onExport={onRequestExport}
-        onDone={onDone}
+        onEdit={() => { setGenPhase(null); setStep(1); }}
+        onNextClip={handleAddAnother}
       />
     );
   }
@@ -671,17 +709,17 @@ function Step2({ previewUrl, mode, setMode, userDesc, setUserDesc, buildingPromp
         {mode === "auto" ? (
           <div className="rounded-xl border border-teal-500/20 bg-teal-500/5 p-4">
             <p className="text-sm leading-relaxed text-slate-300">
-              The AI will analyse your image and apply gentle natural motion — subtle ambient movement, realistic breathing, minor environmental motion — while keeping all visual elements exactly as they appear in your source image.
+              The AI will analyse your image and apply gentle natural motion — subtle movements, natural breathing, slight camera movement — while keeping all visual elements exactly as they appear in your image. No changes will be made to people, clothing, location, or background.
             </p>
           </div>
         ) : (
           <div>
             <label className="label-base">Describe the motion</label>
             <textarea className="input-base min-h-[160px] resize-none"
-              placeholder={"Describe what you want to happen...\n\nExamples:\n• The agent nods and leans slightly forward\n• The manager gestures toward the document\n\nAvoid: changing locations, adding people, or impossible movements"}
+              placeholder={"Describe the motion you want...\n\nGood examples:\n• The agent nods and leans slightly forward\n• The manager gestures toward the document on the table\n• Both people smile and maintain eye contact\n\nAvoid: moving between locations, changing clothing, adding new people"}
               value={userDesc} onChange={(e) => setUserDesc(e.target.value.slice(0, MAX_DESC))} />
             <div className="mt-1 flex items-start justify-between gap-2">
-              <p className="text-[11px] text-slate-600">Be specific. Avoid physically impossible movements or scene changes.</p>
+              <p className="text-[11px] text-slate-600">Be specific about what you want to happen.</p>
               <span className="shrink-0 text-[11px] text-slate-600">{userDesc.length}/{MAX_DESC}</span>
             </div>
           </div>
@@ -698,7 +736,7 @@ function Step2({ previewUrl, mode, setMode, userDesc, setUserDesc, buildingPromp
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-sm font-semibold text-slate-100">Video Generation Prompt</p>
-                <p className="text-[11px] text-slate-500">Review and edit before generating. Integrity rules are appended server-side.</p>
+                <p className="text-[11px] text-slate-500">Review and edit before generating. The AI will strictly follow this prompt.</p>
               </div>
               <button onClick={onCopyPrompt}
                 className="flex shrink-0 items-center gap-1.5 rounded-lg border border-navy-700 px-2.5 py-1.5 text-xs text-slate-400 transition hover:border-navy-600 hover:text-slate-200">
@@ -821,11 +859,35 @@ function ReviewScreen({
               </div>
             </div>
 
-            {/* Arrow */}
-            <div className="text-slate-600">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M5 12h14m-7-7l7 7-7 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+            {/* Version navigation / arrow */}
+            <div className="flex flex-col items-center justify-center gap-1">
+              {videoVersions.length > 1 ? (
+                <>
+                  <button
+                    onClick={() => { setActiveVersionIdx((i) => Math.max(0, i - 1)); setVideoProgress(0); setVideoPlaying(false); }}
+                    disabled={activeVersionIdx === 0}
+                    className={`flex h-7 w-7 items-center justify-center rounded transition ${activeVersionIdx === 0 ? "cursor-not-allowed text-slate-700" : "text-slate-400 hover:bg-navy-700 hover:text-slate-200"}`}
+                    aria-label="Previous version"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5l-7 7 7 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  </button>
+                  <span className="text-xs font-semibold tabular-nums text-slate-300">
+                    v{activeVersionIdx + 1}
+                  </span>
+                  <button
+                    onClick={() => { setActiveVersionIdx((i) => Math.min(videoVersions.length - 1, i + 1)); setVideoProgress(0); setVideoPlaying(false); }}
+                    disabled={activeVersionIdx >= videoVersions.length - 1}
+                    className={`flex h-7 w-7 items-center justify-center rounded transition ${activeVersionIdx >= videoVersions.length - 1 ? "cursor-not-allowed text-slate-700" : "text-slate-400 hover:bg-navy-700 hover:text-slate-200"}`}
+                    aria-label="Next version"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19l7-7-7-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  </button>
+                </>
+              ) : (
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="text-slate-600">
+                  <path d="M5 12h14m-7-7l7 7-7 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
             </div>
 
             {/* Video player */}
@@ -836,6 +898,7 @@ function ReviewScreen({
                   <video
                     ref={videoRef}
                     src={videoUrl}
+                    preload="auto"
                     loop={videoLooping}
                     className="h-44 w-full object-cover"
                     onTimeUpdate={(e) => setVideoProgress(e.target.currentTime)}
@@ -875,48 +938,63 @@ function ReviewScreen({
             </div>
           )}
 
-          {/* Version history */}
-          {videoVersions.length > 1 && (
-            <div>
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Version History</p>
-              <div className="flex gap-2">
-                {videoVersions.map((v, idx) => (
-                  <button key={v.version} onClick={() => { setActiveVersionIdx(idx); setVideoProgress(0); setVideoPlaying(false); }}
-                    className={`flex flex-col items-center gap-1 overflow-hidden rounded-lg border-2 transition ${idx === activeVersionIdx ? "border-teal-400" : "border-navy-700 hover:border-navy-500"}`}>
-                    <video src={v.url} className="h-12 w-20 object-cover" muted preload="metadata" />
-                    <span className="pb-1 text-[10px] text-slate-500">
-                      v{v.version}{v.placeholder ? " (placeholder)" : ""}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           {/* Action buttons */}
           <div className="space-y-3">
-            <Button className="w-full" onClick={onApprove}>
-              Approve &amp; Save to Storyboard
-            </Button>
-            <div className="grid grid-cols-2 gap-3">
-              <Button variant="outline-danger" disabled={regenerating} loading={regenerating} onClick={onRegenerate}>
+            {/* Approve — enhanced primary action */}
+            <button
+              onClick={onApprove}
+              className="group relative w-full overflow-hidden rounded-2xl bg-gradient-to-r from-teal-500 to-emerald-500 px-6 py-5 text-left shadow-lg shadow-teal-500/25 transition-all hover:from-teal-400 hover:to-emerald-400 hover:shadow-teal-500/40 active:scale-[0.99]"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-base font-bold text-white">Approve Clip</p>
+                  <p className="text-xs text-teal-100/75">Lock this version to your storyboard</p>
+                </div>
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white/20 transition group-hover:bg-white/30">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                    <path d="M20 6L9 17l-5-5" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </div>
+              </div>
+            </button>
+
+            {/* Secondary regenerate options */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                disabled={regenerating}
+                onClick={onRegenerate}
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-navy-700 bg-navy-900/50 px-3 py-2.5 text-xs font-medium text-slate-400 transition hover:border-red-500/40 hover:bg-red-500/5 hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {regenerating ? (
+                  <svg className="animate-spin" width="12" height="12" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeDasharray="31.4" strokeDashoffset="23.6" /></svg>
+                ) : (
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M1 4v6h6M23 20v-6h-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                )}
                 Regenerate
-              </Button>
-              <Button variant="outline-muted" disabled={regenerating} onClick={() => setFeedbackOpen((o) => !o)}>
-                Regenerate with Feedback
-              </Button>
+              </button>
+              <button
+                disabled={regenerating}
+                onClick={() => setFeedbackOpen((o) => !o)}
+                className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${feedbackOpen ? "border-amber-500/40 bg-amber-500/5 text-amber-400" : "border-navy-700 bg-navy-900/50 text-slate-400 hover:border-amber-500/40 hover:bg-amber-500/5 hover:text-amber-400"}`}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                With Feedback
+              </button>
             </div>
 
             {feedbackOpen && (
-              <div className="space-y-2 rounded-xl border border-navy-700 bg-navy-900/50 p-4">
-                <label className="label-base">What was wrong with this generation?</label>
-                <textarea className="input-base min-h-[100px] resize-none"
+              <div className="space-y-2 rounded-xl border border-amber-500/20 bg-amber-500/5 p-4">
+                <label className="label-base">What should be different?</label>
+                <textarea className="input-base min-h-[80px] resize-none"
                   placeholder={"Be specific...\n\nExamples:\n• The person moved unnaturally\n• The background changed slightly\n• The motion was too fast"}
                   value={feedback} onChange={(e) => setFeedback(e.target.value)} />
-                <Button className="w-full" disabled={!feedback.trim() || regenerating} loading={regenerating}
-                  onClick={onRegenerateWithFeedback}>
-                  Submit Feedback &amp; Regenerate
-                </Button>
+                <button
+                  disabled={!feedback.trim() || regenerating}
+                  onClick={onRegenerateWithFeedback}
+                  className="w-full rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs font-semibold text-amber-400 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {regenerating ? "Regenerating…" : "Submit & Regenerate"}
+                </button>
               </div>
             )}
           </div>
@@ -958,7 +1036,7 @@ function GenerationFailedScreen({ error, onRetry, onUsePlaceholder, onCancel }) 
 
 // ─── Approved / success screen ────────────────────────────────────────────────
 
-function ApprovedScreen({ sceneLabel, onAddAnother, onExport, onDone }) {
+function ApprovedScreen({ sceneLabel, onEdit, onNextClip }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-6 border-r border-navy-800 p-8">
       <div className="flex h-20 w-20 items-center justify-center rounded-full bg-teal-500/15 text-teal-400">
@@ -969,20 +1047,17 @@ function ApprovedScreen({ sceneLabel, onAddAnother, onExport, onDone }) {
       </div>
 
       <div className="max-w-sm text-center">
-        <p className="text-xl font-semibold text-slate-100">Clip approved and saved to storyboard!</p>
+        <p className="text-xl font-semibold text-slate-100">Clip approved!</p>
         {sceneLabel && (
           <p className="mt-2 text-sm text-slate-400">
-            Clip: <span className="font-medium text-slate-200">{sceneLabel}</span>
+            <span className="font-medium text-slate-200">{sceneLabel}</span> has been saved to your storyboard.
           </p>
         )}
       </div>
 
-      <div className="flex w-full max-w-xs flex-col gap-3">
-        <Button variant="outline" className="w-full" onClick={onAddAnother}>
-          Add Another Clip
-        </Button>
-        <Button className="w-full" onClick={onExport || onDone}>
-          Export Project
+      <div className="flex w-full max-w-xs gap-3">
+        <Button variant="secondary" className="flex-1" onClick={onEdit}>Edit clip</Button>
+        <Button className="flex-1" onClick={onNextClip}>Next Clip
         </Button>
       </div>
     </div>

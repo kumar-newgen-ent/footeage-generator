@@ -37,7 +37,10 @@ async function pollTask(taskId) {
     const data = await res.json();
     const status = data?.status;
     if (status === "completed") return data;
-    if (status === "failed") throw new Error(`EvoLink image task failed: ${data?.error || "unknown"}`);
+    if (status === "failed") {
+      const errDetail = typeof data?.error === "object" ? JSON.stringify(data.error) : (data?.error || "unknown");
+      throw new Error(`EvoLink image task failed: ${errDetail}`);
+    }
     // pending/processing — keep polling
   }
   throw new Error("EvoLink image generation timed out");
@@ -45,20 +48,24 @@ async function pollTask(taskId) {
 
 /**
  * Generate a photorealistic image via EvoLink GPT Image 2.
- * @param {{ prompt: string, size?: string, seed?: number }} opts
+ * @param {{ prompt: string, size?: string, seed?: number, referenceUrls?: string[] }} opts
  * @returns {Promise<{ buffer: Buffer, mime: string, seed?: number }>}
  */
-export async function generateImage({ prompt, size = "16:9", seed }) {
+export async function generateImage({ prompt, size = "16:9", seed, referenceUrls = [] }) {
+  const body = {
+    model: IMAGE_MODEL,
+    prompt,
+    size: sizeParam(size),
+    quality: "medium",
+    n: 1,
+  };
+  if (referenceUrls.length > 0) {
+    body.image_urls = referenceUrls;
+  }
   const res = await fetch(`${API_BASE}/v1/images/generations`, {
     method: "POST",
     headers: jsonHeaders(),
-    body: JSON.stringify({
-      model: IMAGE_MODEL,
-      prompt,
-      size: sizeParam(size),
-      quality: "medium",
-      n: 1,
-    }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
     const text = await res.text();

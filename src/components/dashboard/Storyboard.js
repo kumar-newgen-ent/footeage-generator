@@ -6,7 +6,7 @@ import { useToast } from "@/components/ui/Toast";
 import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/Badge";
 
-export function Storyboard({ onPreviewAll }) {
+export function Storyboard({ onPreviewAll, onEdit }) {
   const {
     clips,
     activeClipId,
@@ -19,6 +19,7 @@ export function Storyboard({ onPreviewAll }) {
   const toast = useToast();
   const [dragId, setDragId] = useState(null);
   const [overId, setOverId] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(null);
 
   const onDrop = async (targetId) => {
     if (!dragId || dragId === targetId) {
@@ -41,9 +42,13 @@ export function Storyboard({ onPreviewAll }) {
 
   const duplicate = async (clip) => {
     try {
+      const sourceImage = clip.approvedImageUrl
+        ? { url: clip.approvedImageUrl, gcsPath: clip.approvedImageGcsPath, version: 1 }
+        : clip.imageVersions?.length
+        ? { ...clip.imageVersions[clip.imageVersions.length - 1], version: 1 }
+        : null;
+
       await createClip({
-        // Name the duplicate with the next available scene number — never
-        // "(copy)". e.g. 3 clips -> "Scene 4", 5 clips -> "Scene 6".
         sceneLabel: `Scene ${clips.length + 1}`,
         scenario: clip.scenario,
         location: clip.location,
@@ -51,8 +56,20 @@ export function Storyboard({ onPreviewAll }) {
         clipLength: clip.clipLength,
         clipSize: clip.clipSize,
         charactersUsed: clip.charactersUsed,
+        promptText: clip.promptText,
+        ...(sourceImage ? { imageVersions: [sourceImage] } : {}),
+        ...(clip.approvedImageUrl ? {
+          approvedImageUrl: clip.approvedImageUrl,
+          approvedImageGcsPath: clip.approvedImageGcsPath,
+        } : {}),
+        ...(clip.videoVersions?.length ? { videoVersions: clip.videoVersions } : {}),
+        ...(clip.approvedVideoUrl ? {
+          approvedVideoUrl: clip.approvedVideoUrl,
+          approvedVideoGcsPath: clip.approvedVideoGcsPath,
+        } : {}),
+        ...(clip.status ? { status: clip.status } : {}),
       });
-      toast.success("Clip duplicated (settings only — regenerate media)");
+      toast.success("Clip duplicated");
     } catch (err) {
       toast.error(err.message);
     }
@@ -87,7 +104,7 @@ export function Storyboard({ onPreviewAll }) {
               }}
               onDragLeave={() => setOverId((o) => (o === clip.id ? null : o))}
               onDrop={() => onDrop(clip.id)}
-              onClick={() => setActiveClipId(clip.id)}
+              onClick={() => { setActiveClipId(clip.id); onEdit?.(); }}
               className={`group cursor-pointer rounded-xl border p-2.5 transition ${
                 activeClipId === clip.id
                   ? "border-teal-500/50 bg-teal-500/5 shadow-glow"
@@ -120,18 +137,18 @@ export function Storyboard({ onPreviewAll }) {
 
                 {/* thumbnail */}
                 <div className="relative h-14 w-20 shrink-0 overflow-hidden rounded-lg border border-navy-700 bg-navy-900">
-                  {clip.approvedImageUrl ? (
+                  {(clip.approvedImageUrl || clip.imageVersions?.[clip.imageVersions.length - 1]?.url) ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
-                      src={clip.approvedImageUrl}
+                      src={clip.approvedImageUrl || clip.imageVersions[clip.imageVersions.length - 1].url}
                       alt=""
                       className="h-full w-full object-cover"
+                      onError={(e) => { e.currentTarget.style.display = "none"; e.currentTarget.nextSibling.style.display = "flex"; }}
                     />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-lg text-navy-600">
-                      🎬
-                    </div>
-                  )}
+                  ) : null}
+                  <div className="flex h-full w-full items-center justify-center text-lg text-navy-600" style={(clip.approvedImageUrl || clip.imageVersions?.[clip.imageVersions.length - 1]?.url) ? { display: "none" } : undefined}>
+                    🎬
+                  </div>
                   {clip.approvedVideoUrl && (
                     <span className="absolute bottom-0.5 right-0.5 rounded bg-navy-950/80 px-1 text-[9px] text-teal-300">
                       ▶ video
@@ -154,27 +171,46 @@ export function Storyboard({ onPreviewAll }) {
                 </div>
               </div>
 
-              {/* actions */}
-              <div className="mt-2 flex items-center justify-end gap-1 opacity-0 transition group-hover:opacity-100">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    duplicate(clip);
-                  }}
-                  className="rounded-md px-1.5 py-1 text-[11px] text-slate-400 hover:bg-navy-700 hover:text-slate-100"
-                >
-                  Duplicate
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    deleteClip(clip.id);
-                  }}
-                  className="rounded-md px-1.5 py-1 text-[11px] text-slate-400 hover:bg-red-500/10 hover:text-red-400"
-                >
-                  Delete
-                </button>
-              </div>
+              {/* Confirm-delete inline UI */}
+              {confirmDelete === clip.id ? (
+                <div className="mt-2 flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
+                  <span className="text-[11px] text-slate-400">Delete this clip?</span>
+                  <button
+                    onClick={() => { setConfirmDelete(null); deleteClip(clip.id); }}
+                    className="rounded-md px-2 py-1 text-[11px] text-red-400 hover:bg-red-500/10"
+                  >
+                    Yes, delete
+                  </button>
+                  <button
+                    onClick={() => setConfirmDelete(null)}
+                    className="rounded-md px-2 py-1 text-[11px] text-slate-400 hover:bg-navy-700"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                /* Hover actions */
+                <div className="mt-2 flex items-center justify-end gap-1 opacity-0 transition group-hover:opacity-100">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); onEdit?.(clip); }}
+                    className="rounded-md px-1.5 py-1 text-[11px] text-slate-400 hover:bg-navy-700 hover:text-slate-100"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); duplicate(clip); }}
+                    className="rounded-md px-1.5 py-1 text-[11px] text-slate-400 hover:bg-navy-700 hover:text-slate-100"
+                  >
+                    Duplicate
+                  </button>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setConfirmDelete(clip.id); }}
+                    className="rounded-md px-1.5 py-1 text-[11px] text-slate-400 hover:bg-red-500/10 hover:text-red-400"
+                  >
+                    Delete
+                  </button>
+                </div>
+              )}
             </div>
           ))
         )}

@@ -15,7 +15,6 @@ export const ROLE_APPEARANCE_RULES = {
   Agent: "formal suit and tie, polished professional appearance",
   Manager: "business casual, semi-professional attire",
   Prospect: "casual everyday outfit, approachable and relaxed",
-  Narrator: "professional female, smart formal attire",
 };
 
 /**

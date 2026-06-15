@@ -80,6 +80,8 @@ export const Generate = {
   videoPlaceholder: (payload, signal) =>
     api.post("/api/generate/video/placeholder", payload, signal),
   style: (payload, signal) => api.post("/api/generate/style", payload, signal),
+  quickImage: (payload, signal) => api.post("/api/generate/quick-image", payload, signal),
+  uploadFootage: (payload, signal) => api.post("/api/generate/upload-footage", payload, signal),
 };
 
 // Upload (UploadThing)
@@ -91,6 +93,11 @@ export const Upload = {
 export const Pool = {
   list: () => api.get("/api/pool"),
   image: (presetId, signal) => api.post("/api/pool/image", { presetId }, signal),
+  upload: (formData) =>
+    fetch("/api/pool/upload", { method: "POST", body: formData })
+      .then((r) => r.json())
+      .then((j) => { if (!j.ok) throw new Error(j.error || "Upload failed"); return j.data; }),
+  remove: (id) => api.del(`/api/pool/${id}`),
 };
 
 // Hidden admin tools (preset image-URL management)

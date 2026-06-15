@@ -13,7 +13,7 @@ import { UploadFootageStoryboard } from "@/components/uploadFootage/UploadFootag
 import { CLIP_STATUS } from "@/lib/constants";
 
 export function UploadToFootageDashboard() {
-  const { clips, updateClip, undo, redo, canUndo, canRedo } = useProject();
+  const { clips, createClip, updateClip, undo, redo, canUndo, canRedo } = useProject();
   const toast = useToast();
   const [exportOpen, setExportOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -49,9 +49,18 @@ export function UploadToFootageDashboard() {
     setEditorOpen(true);
   };
 
-  const requestDuplicate = (clip) => {
-    setEditorConfig({ duplicateLabel: clip.sceneLabel });
-    setEditorOpen(true);
+  const requestDuplicate = async (clip) => {
+    try {
+      await createClip({
+        sceneLabel: `${clip.sceneLabel} (copy)`,
+        sourceImageUrl: clip.sourceImageUrl,
+        sourceImageGcsPath: clip.sourceImageGcsPath,
+        ...(clip.videoVersions?.length ? { videoVersions: clip.videoVersions } : {}),
+      });
+      toast.success("Clip duplicated");
+    } catch (err) {
+      toast.error(err.message);
+    }
   };
 
   const closeEditor = () => {
@@ -150,11 +159,10 @@ export function UploadToFootageDashboard() {
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_320px]">
         {editorOpen ? (
           <UploadFootageClipEditor
-            key={editorConfig?.editClip?.id || editorConfig?.duplicateLabel || "fresh"}
+            key={editorConfig?.editClip?.id || "fresh"}
             onDone={closeEditor}
             onRequestExport={() => setExportOpen(true)}
             editClip={editorConfig?.editClip}
-            duplicateLabel={editorConfig?.duplicateLabel}
           />
         ) : (
           <MainArea clips={clips} onOpenEditor={openFreshEditor} />

@@ -2,16 +2,13 @@ import "server-only";
 import { promises as fs } from "fs";
 import path from "path";
 import { ok, fail, handler, readJson } from "@/lib/http";
-import { uploadBuffer, downloadBuffer, fetchToBuffer, paths } from "@/lib/storage";
+import { uploadBuffer, downloadBuffer, fetchToBuffer, detectImageMime, paths } from "@/lib/storage";
 import { createClip, getClip, updateClip } from "@/lib/store";
 import { startVideoGeneration, pollVideoOperation } from "@/lib/evolinkVideo";
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { INTEGRITY_RULES, buildVideoPrompt } from "@/lib/videoPromptBuilder";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
-
-const INTEGRITY_RULES =
-  "STRICT REQUIREMENTS: Maintain exact visual fidelity to the source image throughout the entire video. Do not change the appearance, clothing, hair, or position of any person. Do not alter the background, location, furniture, walls, or any objects in the scene. Do not add or remove any people or objects. Preserve the exact lighting conditions from the source image. All motion must consist of natural human movements only — no exaggerated gestures, no physically impossible actions, no sudden jumps, teleportation, or scene cuts. Camera movement must be minimal and stable. The output video must look like a natural, seamless animation of the still image.";
 
 const PLACEHOLDER_ASSET = path.join(
   process.cwd(),
@@ -20,6 +17,8 @@ const PLACEHOLDER_ASSET = path.join(
   "assets",
   "placeholder.mp4"
 );
+
+// ─── helpers ─────────────────────────────────────────────────────────────────
 
 function extForMime(mime) {
   if (mime === "image/jpeg") return "jpg";
@@ -33,59 +32,6 @@ function mimeForExt(ext) {
   return "image/png";
 }
 
-function getGemini() {
-  if (!process.env.GEMINI_API_KEY) return null;
-  return new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-}
-
-async function analyzeImage(imageBase64, mimeType) {
-  const fallback = "A professional scene with people in an indoor setting.";
-  try {
-    const client = getGemini();
-    if (!client) return fallback;
-    const model = client.getGenerativeModel({ model: "gemini-1.5-flash" });
-    const result = await model.generateContent({
-      contents: [
-        {
-          role: "user",
-          parts: [
-            { inlineData: { data: imageBase64, mimeType } },
-            {
-              text: `Analyse this image carefully and provide a concise factual description covering:
-1. Number of people and their appearance (clothing, approximate age, gender)
-2. The setting and location (indoor/outdoor, room type, furniture, background)
-3. Lighting conditions (bright, dim, natural, artificial)
-4. The mood and atmosphere
-5. Any prominent objects or props
-Keep the description factual and visual. Maximum 80 words.`,
-            },
-          ],
-        },
-      ],
-    });
-    const text = result?.response?.text?.()?.trim();
-    return text && text.length > 10 ? text : fallback;
-  } catch (err) {
-    console.error("[upload-footage] image analysis failed:", err.message);
-    return fallback;
-  }
-}
-
-async function sanitizeMotionDesc(userDescription) {
-  try {
-    const client = getGemini();
-    if (!client) return userDescription;
-    const model = client.getGenerativeModel({ model: "gemini-1.5-flash" });
-    const result = await model.generateContent(
-      `The user wants this motion in their video: "${userDescription}". Rewrite as a clear, physically realistic motion instruction. Remove any requests to change location, add new people, change clothing, or perform physically impossible actions. Keep the core intent. Maximum 50 words.`
-    );
-    const text = result?.response?.text?.()?.trim();
-    return text && text.length > 5 ? text : userDescription;
-  } catch (err) {
-    console.error("[upload-footage] sanitize failed:", err.message);
-    return userDescription;
-  }
-}
 
 export const POST = handler(async (req) => {
   const body = await readJson(req);
@@ -120,6 +66,7 @@ async function handleSave({ projectId, imageBase64, mimeType, sceneLabel }) {
     clipType: "upload_footage",
     sourceImageGcsPath: gcsPath,
     sourceImageUrl: url,
+    sourceImageMime: mimeType,
   });
 
   return ok({ clip: updated });
@@ -145,29 +92,9 @@ async function handleBuildPrompt({
 
   const imageBuffer = await downloadBuffer(clip.sourceImageGcsPath);
   const imageBase64 = imageBuffer.toString("base64");
-  const ext = clip.sourceImageGcsPath.split(".").pop().toLowerCase();
-  const mimeType = mimeForExt(ext);
+  const mimeType = clip.sourceImageMime || detectImageMime(imageBuffer);
 
-  const imageAnalysis = await analyzeImage(imageBase64, mimeType);
-
-  let visiblePrompt;
-  if (mode === "auto") {
-    visiblePrompt = `${imageAnalysis} Animate this scene with subtle, natural motion. Apply gentle ambient movement appropriate to the setting — natural breathing, slight environmental motion, minimal camera sway. Keep all motion minimal and realistic.`;
-  } else {
-    const sanitized = userDescription.trim()
-      ? await sanitizeMotionDesc(userDescription)
-      : "Animate with subtle, natural ambient motion.";
-    visiblePrompt = `${imageAnalysis} ${sanitized}`;
-  }
-
-  if (regenerating) {
-    visiblePrompt +=
-      " Previous generation was unsatisfactory. Focus on improving motion naturalness and fluidity while maintaining all visual elements exactly as shown in the source image.";
-  }
-  if (previousFeedback?.trim()) {
-    visiblePrompt += ` Additional feedback: ${previousFeedback.trim()}.`;
-  }
-
+  const visiblePrompt = await buildVideoPrompt(imageBase64, mimeType, mode, userDescription, regenerating, previousFeedback);
   const fullPrompt = `${visiblePrompt} ${INTEGRITY_RULES}`;
 
   const updatedClip = await updateClip(projectId, clipId, {
@@ -190,8 +117,7 @@ async function handleGenerateVideo({ projectId, clipId, visiblePrompt }) {
 
   const imageBuffer = await downloadBuffer(clip.sourceImageGcsPath);
   const imageBase64 = imageBuffer.toString("base64");
-  const ext = clip.sourceImageGcsPath.split(".").pop().toLowerCase();
-  const mimeType = mimeForExt(ext);
+  const mimeType = clip.sourceImageMime || detectImageMime(imageBuffer);
 
   // Full prompt = visible prompt + integrity rules (never shown to user)
   const fullPrompt = `${visiblePrompt.trim()} ${INTEGRITY_RULES}`;
@@ -207,7 +133,7 @@ async function handleGenerateVideo({ projectId, clipId, visiblePrompt }) {
     promptImage: dataUri,
     promptText: fullPrompt,
     size: "16:9",
-    durationSeconds: 10,
+    durationSeconds: 8,
   });
 
   return ok({ taskId });
@@ -223,11 +149,25 @@ async function handlePollVideo({ projectId, clipId, taskId }) {
   const result = await pollVideoOperation(taskId);
   if (!result.done) return ok({ done: false });
 
-  // Download generated video from Kling
-  const videoBuffer = await fetchToBuffer(result.video.url);
-
   const clip = await getClip(projectId, clipId);
   const existingVersions = clip?.videoVersions || [];
+
+  // Idempotency by taskId: same task already saved.
+  const byTask = existingVersions.find((v) => v.taskId === taskId);
+  if (byTask) {
+    return ok({ done: true, videoUrl: byTask.url, version: byTask.version, updatedClip: clip });
+  }
+
+  // URL dedup: same source video URL from EvoLink already saved.
+  const sourceVideoUrl = result.video.url;
+  const byUrl = existingVersions.find((v) => v.sourceVideoUrl === sourceVideoUrl);
+  if (byUrl) {
+    return ok({ done: true, videoUrl: byUrl.url, version: byUrl.version, updatedClip: clip });
+  }
+
+  // Download generated video from EvoLink and upload to CDN.
+  const videoBuffer = await fetchToBuffer(sourceVideoUrl);
+
   const version = existingVersions.length + 1;
 
   const storagePath = paths.clipVideo(projectId, clipId, version);
@@ -235,7 +175,7 @@ async function handlePollVideo({ projectId, clipId, taskId }) {
 
   const newVersions = [
     ...existingVersions,
-    { version, gcsPath, url, createdAt: new Date().toISOString() },
+    { version, gcsPath, url, taskId, sourceVideoUrl, createdAt: new Date().toISOString() },
   ];
 
   const updatedClip = await updateClip(projectId, clipId, {
@@ -281,10 +221,16 @@ async function handlePlaceholderVideo({ projectId, clipId }) {
 
   const clip = await getClip(projectId, clipId);
   const existingVersions = clip?.videoVersions || [];
-  const version = existingVersions.length + 1;
 
+  // Upload placeholder to CDN, then check if this exact CDN URL already exists.
+  const version = existingVersions.length + 1;
   const storagePath = paths.clipVideo(projectId, clipId, version);
   const { gcsPath, url } = await uploadBuffer(storagePath, buffer);
+
+  const byUrl = existingVersions.find((v) => v.url === url);
+  if (byUrl) {
+    return ok({ videoUrl: byUrl.url, version: byUrl.version, updatedClip: clip });
+  }
 
   const newVersions = [
     ...existingVersions,

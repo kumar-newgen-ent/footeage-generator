@@ -1,6 +1,6 @@
 import JSZip from "jszip";
 import { listClips, getProject } from "@/lib/store";
-import { downloadBuffer } from "@/lib/storage";
+import { downloadBuffer, detectImageMime } from "@/lib/storage";
 import { fail } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
@@ -34,43 +34,54 @@ async function exportHandler(req, params) {
     const usedNames = new Set();
 
     for (const clip of clips) {
-      // Name files by the scene label with spaces replaced by underscores —
-      // e.g. "Scene 1 Introduction" -> "Scene_1_Introduction.mp4". No random IDs.
       const base =
         (clip.sceneLabel || `Scene ${index}`)
           .trim()
           .replace(/\s+/g, "_")
           .replace(/[^\w-]+/g, "") || `Scene_${index}`;
-      // Keep names unique so duplicate labels don't overwrite each other.
       let name = base;
       let n = 2;
       while (usedNames.has(name)) name = `${base}_${n++}`;
       usedNames.add(name);
 
-      // upload_footage clips store the source image in sourceImageGcsPath (not approvedImageGcsPath).
+      const isQuickGenerate = clip.clipType === "quick_generate";
       const isUploadFootage = !!clip.sourceImageGcsPath;
 
-      if (clip.approvedVideoGcsPath) {
+      // Video — read from local storage (gcsPath) or fall back to stored URL.
+      const videoPath = clip.approvedVideoGcsPath || clip.approvedVideoUrl;
+      if (videoPath) {
         try {
-          const videoFilename = isUploadFootage ? `${name}_video.mp4` : `${name}.mp4`;
-          zip.file(videoFilename, await downloadBuffer(clip.approvedVideoGcsPath));
+          const videoFilename = (isUploadFootage || isQuickGenerate) ? `${name}_video.mp4` : `${name}.mp4`;
+          zip.file(videoFilename, await downloadBuffer(videoPath));
           added++;
         } catch (e) {
           console.error("export video failed", clip.id, e.message);
         }
       }
+
       if (mode === "both") {
-        if (isUploadFootage && clip.sourceImageGcsPath) {
+        if (isQuickGenerate && (clip.approvedImageGcsPath || clip.approvedImageUrl)) {
           try {
-            const ext = clip.sourceImageGcsPath.split(".").pop().toLowerCase() || "png";
-            zip.file(`${name}_source.${ext}`, await downloadBuffer(clip.sourceImageGcsPath));
+            const imgPath = clip.approvedImageGcsPath || clip.approvedImageUrl;
+            zip.file(`${name}_image.png`, await downloadBuffer(imgPath));
+            added++;
+          } catch (e) {
+            console.error("export quick image failed", clip.id, e.message);
+          }
+        } else if (!isQuickGenerate && isUploadFootage && clip.sourceImageGcsPath) {
+          try {
+            const buf = await downloadBuffer(clip.sourceImageGcsPath);
+            const mime = detectImageMime(buf);
+            const ext = mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : "png";
+            zip.file(`${name}_source.${ext}`, buf);
             added++;
           } catch (e) {
             console.error("export source image failed", clip.id, e.message);
           }
-        } else if (!isUploadFootage && clip.approvedImageGcsPath) {
+        } else if (!isUploadFootage && (clip.approvedImageGcsPath || clip.approvedImageUrl)) {
           try {
-            zip.file(`${name}.png`, await downloadBuffer(clip.approvedImageGcsPath));
+            const imgPath = clip.approvedImageGcsPath || clip.approvedImageUrl;
+            zip.file(`${name}.png`, await downloadBuffer(imgPath));
             added++;
           } catch (e) {
             console.error("export image failed", clip.id, e.message);

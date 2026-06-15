@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ProjectProvider, useProject } from "@/lib/ProjectContext";
 import { Dashboard } from "@/components/dashboard/Dashboard";
 import { UploadToFootageDashboard } from "@/components/dashboard/UploadToFootageDashboard";
+import { QuickGenerateDashboard } from "@/components/quickGenerate/QuickGenerateDashboard";
 import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
 import { PROJECT_TYPE } from "@/lib/constants";
@@ -18,6 +19,8 @@ function DashboardRouter() {
     const suffix =
       project.type === PROJECT_TYPE.UPLOAD_TO_FOOTAGE
         ? "Upload to Footage"
+        : project.type === PROJECT_TYPE.QUICK_GENERATE
+        ? "Quick Generate"
         : "Footage Generator";
     document.title = `${project.name} — ${suffix}`;
     return () => { document.title = "Footage Generator"; };
@@ -48,8 +51,11 @@ function DashboardRouter() {
     );
   }
 
-  if (project.type === "upload_to_footage") {
+  if (project.type === PROJECT_TYPE.UPLOAD_TO_FOOTAGE) {
     return <UploadToFootageDashboard />;
+  }
+  if (project.type === PROJECT_TYPE.QUICK_GENERATE) {
+    return <QuickGenerateDashboard />;
   }
   return <Dashboard />;
 }

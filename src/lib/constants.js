@@ -1,7 +1,7 @@
 // Shared constants used across client and server.
 // Safe to import anywhere — no secrets, no node-only deps.
 
-export const ROLES = ["Manager", "Prospect", "Agent", "Narrator"];
+export const ROLES = ["Manager", "Prospect", "Agent"];
 
 // Role-appropriate starting appearance descriptions, auto-filled when a role is
 // chosen in the "Generate New" character tab. Users can edit after auto-fill.
@@ -12,8 +12,6 @@ export const ROLE_DEFAULT_PROMPTS = {
     "Business casual attire, semi-professional look, approachable manager appearance",
   Prospect:
     "Casual everyday outfit, approachable and relaxed, how a typical person would dress",
-  Narrator:
-    "Professional female presenter, smart formal attire, warm and authoritative expression",
 };
 
 // Fixed, non-configurable clip output settings. There is no UI to change these
@@ -121,7 +119,7 @@ export const PRESET_POOL = [
   { id: "agt-04", name: "Daniel Reed", role: "Agent", seed: 3034, appearance: "man in his 20s, light beard, rolled-up sleeves, friendly demeanor" },
 ];
 
-export const GENERATION_TIMEOUT_MS = 100000;
+export const GENERATION_TIMEOUT_MS = 360000; // 6 min — video gen takes 2–5 min
 
 // Aspect ratio -> Fal image dimensions
 export const SIZE_TO_IMAGE_DIMS = {

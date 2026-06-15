@@ -4,44 +4,73 @@ import { useEffect, useState } from "react";
 import { useProject } from "@/lib/ProjectContext";
 import { useToast } from "@/components/ui/Toast";
 import { useGeneration } from "@/lib/useGeneration";
-import { Generate } from "@/lib/apiClient";
-import { CLIP_STATUS } from "@/lib/constants";
+import { Generate, api } from "@/lib/apiClient";
+import { CLIP_STATUS, FIXED_CLIP_LENGTH } from "@/lib/constants";
 import { Button } from "@/components/ui/Button";
 import { AspectFrame } from "@/components/ui/AspectFrame";
 import { GenerationOverlay } from "@/components/ui/GenerationOverlay";
 
 export function ImageReview({ clip, size, onBack, onApproved }) {
-  const { projectId, updateClip } = useProject();
+  const { projectId, characters, clips, updateClip, project, patchProject } = useProject();
   const toast = useToast();
   const gen = useGeneration();
 
   const versions = clip.imageVersions || [];
-  const [current, setCurrent] = useState(versions[versions.length - 1] || null);
+  const [activeIdx, setActiveIdx] = useState(() => Math.max(0, (clip.imageVersions?.length || 1) - 1));
+  const current = versions[activeIdx] || versions[versions.length - 1] || null;
   const [feedbackMode, setFeedbackMode] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    // Keep selection valid as versions change.
-    setCurrent((c) => c || versions[versions.length - 1] || null);
+    // Jump to the newest version whenever a new one is added.
+    if ((clip.imageVersions?.length || 0) > 0) {
+      setActiveIdx(clip.imageVersions.length - 1);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clip.imageVersions?.length]);
 
   const regenerate = async (extra) => {
     const version = (clip.imageVersions?.length || 0) + 1;
-    const prompt = extra
-      ? `${clip.promptText}\n\nRevision note: ${extra}.`
-      : clip.promptText;
+
+    // Re-build the prompt via Gemini with regeneration context before generating.
+    let prompt = clip.promptText;
+    try {
+      const selectedChars = characters.filter((c) =>
+        (clip.charactersUsed || []).includes(c.id)
+      );
+      const { promptText: enhanced } = await Generate.prompt({
+        characters: selectedChars.map((c) => ({
+          name: c.name,
+          role: c.role,
+          appearanceDescription: c.appearanceDescription,
+        })),
+        scenario: clip.scenario,
+        location: clip.location,
+        customLocation: clip.customLocation,
+        clipLength: FIXED_CLIP_LENGTH,
+        size,
+        styleData: project?.styleLocked ? project?.styleData : null,
+        imageStyleLock: project?.imageStyleLock || null,
+        regenerating: true,
+        previousFeedback: extra || "",
+      });
+      if (enhanced) prompt = enhanced;
+    } catch (err) {
+      console.warn("[ImageReview] prompt enhancement failed, using existing:", err.message);
+      if (extra) prompt = `${clip.promptText}\n\nRevision note: ${extra}.`;
+    }
+
     const result = await gen.run((signal) =>
       Generate.image(
-        { projectId, target: { type: "clip", id: clip.id }, version, prompt, size },
+        { projectId, target: { type: "clip", id: clip.id }, version, prompt, size, provider: "evolink" },
         signal
       )
     );
     if (result) {
       const next = [...(clip.imageVersions || []), result];
       await updateClip(clip.id, { imageVersions: next });
-      setCurrent(result);
+      setActiveIdx(next.length - 1);
       setFeedbackMode(false);
       setFeedback("");
     }
@@ -60,7 +89,7 @@ export function ImageReview({ clip, size, onBack, onApproved }) {
       });
       const next = [...(clip.imageVersions || []), result];
       await updateClip(clip.id, { imageVersions: next });
-      setCurrent(result);
+      setActiveIdx(next.length - 1);
       setFeedbackMode(false);
       setFeedback("");
       gen.reset();
@@ -78,6 +107,25 @@ export function ImageReview({ clip, size, onBack, onApproved }) {
         approvedImageGcsPath: current.gcsPath,
         status: CLIP_STATUS.IN_PROGRESS,
       });
+
+      // Image style lock: extract on the first approved image in this project.
+      const alreadyHasApprovedImage = clips.some(
+        (c) => c.id !== clip.id && c.approvedImageUrl
+      );
+      if (!alreadyHasApprovedImage && !project?.imageStyleLock && current.gcsPath) {
+        try {
+          const res = await api.post("/api/generate/style", {
+            action: "image_style",
+            imagePath: current.gcsPath,
+          });
+          if (res?.imageStyleLock) {
+            await patchProject({ imageStyleLock: res.imageStyleLock });
+          }
+        } catch {
+          /* non-fatal — generation continues without image style lock */
+        }
+      }
+
       toast.success("Image approved — now generate the video");
       onApproved();
     } catch (err) {
@@ -100,53 +148,53 @@ export function ImageReview({ clip, size, onBack, onApproved }) {
         Review generated image
       </h3>
 
-      <div className="relative">
-        <AspectFrame size={size}>
-          {current ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={current.url}
-              alt=""
-              className="h-full w-full object-cover"
-            />
+      <div className="flex items-center gap-3">
+        {/* Version arrows — left side */}
+        <div className="flex flex-col items-center justify-center gap-1">
+          {versions.length > 1 ? (
+            <>
+              <button
+                onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
+                disabled={activeIdx === 0}
+                className={`flex h-7 w-7 items-center justify-center rounded transition ${activeIdx === 0 ? "cursor-not-allowed text-slate-700" : "text-slate-400 hover:bg-navy-700 hover:text-slate-200"}`}
+                aria-label="Previous version"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5l-7 7 7 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </button>
+              <span className="text-xs font-semibold tabular-nums text-slate-300">v{activeIdx + 1}</span>
+              <button
+                onClick={() => setActiveIdx((i) => Math.min(versions.length - 1, i + 1))}
+                disabled={activeIdx >= versions.length - 1}
+                className={`flex h-7 w-7 items-center justify-center rounded transition ${activeIdx >= versions.length - 1 ? "cursor-not-allowed text-slate-700" : "text-slate-400 hover:bg-navy-700 hover:text-slate-200"}`}
+                aria-label="Next version"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19l7-7-7-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </button>
+            </>
           ) : (
-            <div className="flex h-full w-full items-center justify-center text-slate-600">
-              No image
-            </div>
+            <span className="text-xs font-semibold tabular-nums text-slate-600">v1</span>
           )}
-          <GenerationOverlay
-            gen={gen}
-            loadingLabel="Generating image…"
-            onRetry={() => regenerate()}
-            onCancel={gen.cancel}
-            onPlaceholder={usePlaceholder}
-          />
-        </AspectFrame>
-      </div>
-
-      {/* Version history */}
-      {versions.length > 0 && (
-        <div className="mt-3 flex items-center gap-2 overflow-x-auto">
-          <span className="text-[10px] uppercase tracking-wide text-slate-500">
-            Versions
-          </span>
-          {versions.map((v) => (
-            <button
-              key={v.version}
-              onClick={() => setCurrent(v)}
-              className={`h-12 w-16 shrink-0 overflow-hidden rounded-md border-2 transition ${
-                current?.version === v.version
-                  ? "border-teal-500"
-                  : "border-navy-700 opacity-70 hover:opacity-100"
-              }`}
-              title={`v${v.version}`}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={v.url} alt="" className="h-full w-full object-cover" />
-            </button>
-          ))}
         </div>
-      )}
+
+        {/* Image */}
+        <div className="relative flex-1">
+          <AspectFrame size={size}>
+            {current ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={current.url} alt="" className="h-full w-full object-cover" />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center text-slate-600">No image</div>
+            )}
+            <GenerationOverlay
+              gen={gen}
+              loadingLabel="Generating image…"
+              onRetry={() => regenerate()}
+              onCancel={gen.cancel}
+              onPlaceholder={usePlaceholder}
+            />
+          </AspectFrame>
+        </div>
+      </div>
 
       {/* Actions */}
       <div className="mt-5">

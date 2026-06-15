@@ -19,6 +19,8 @@ export function Dashboard() {
   const {
     project,
     clips,
+    createClip,
+    setActiveClipId,
     loading,
     error,
     reload,
@@ -27,11 +29,29 @@ export function Dashboard() {
     canUndo,
     canRedo,
   } = useProject();
+  const toast = useToast();
 
   const [addCharOpen, setAddCharOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+
+  const openFreshEditor = async () => {
+    try {
+      await createClip({});
+      setEditorOpen(true);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const openEditorForClip = (clip) => {
+    setActiveClipId(clip.id);
+    setEditorOpen(true);
+  };
+
+  const closeEditor = () => setEditorOpen(false);
 
   // Global undo/redo keyboard shortcuts.
   useEffect(() => {
@@ -150,12 +170,20 @@ export function Dashboard() {
         </div>
       </header>
 
-      {/* Three-panel layout */}
-      <div className="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)_320px]">
-        <CastPanel onAddCharacter={() => setAddCharOpen(true)} />
-        <ClipEditor onAddCharacter={() => setAddCharOpen(true)} />
-        <Storyboard onPreviewAll={() => setPreviewOpen(true)} />
-      </div>
+      {editorOpen ? (
+        /* Three-panel editing layout */
+        <div className="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)_320px]">
+          <CastPanel onAddCharacter={() => setAddCharOpen(true)} />
+          <ClipEditor onAddCharacter={() => setAddCharOpen(true)} onBack={closeEditor} />
+          <Storyboard onPreviewAll={() => setPreviewOpen(true)} onEdit={openEditorForClip} />
+        </div>
+      ) : (
+        /* Two-panel home layout — matches use cases 1 & 2 */
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_320px]">
+          <MainArea clips={clips} onOpenEditor={openFreshEditor} onEditClip={openEditorForClip} />
+          <Storyboard onPreviewAll={() => setPreviewOpen(true)} onEdit={openEditorForClip} />
+        </div>
+      )}
 
       {/* Modals */}
       <AddCharacterModal
@@ -170,6 +198,84 @@ export function Dashboard() {
         onProceedToExport={() => setExportOpen(true)}
       />
     </div>
+  );
+}
+
+/* Home clips list — shown when editor is closed, mirrors use cases 1 & 2. */
+function MainArea({ clips, onOpenEditor, onEditClip }) {
+  if (clips.length === 0) {
+    return (
+      <main className="flex flex-col items-center justify-center gap-6 overflow-y-auto border-r border-navy-800 p-8">
+        <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-teal-500/10 text-teal-400">
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="3" y="7" width="18" height="13" rx="2" stroke="currentColor" strokeWidth="2" />
+            <line x1="3" y1="11" x2="21" y2="11" stroke="currentColor" strokeWidth="1.5" />
+            <rect x="5" y="8.5" width="2.5" height="1.5" rx="0.5" fill="currentColor" />
+            <rect x="9" y="8.5" width="2.5" height="1.5" rx="0.5" fill="currentColor" />
+            <rect x="13" y="8.5" width="2.5" height="1.5" rx="0.5" fill="currentColor" />
+          </svg>
+        </div>
+        <div className="max-w-sm text-center">
+          <h2 className="text-xl font-semibold text-slate-100">Build a consistent series</h2>
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">
+            Create clips with shared characters and locations for a structured, cohesive training module.
+          </p>
+        </div>
+        <Button size="lg" onClick={onOpenEditor}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+          </svg>
+          Create First Clip
+        </Button>
+      </main>
+    );
+  }
+
+  return (
+    <main className="flex min-h-0 flex-col overflow-y-auto border-r border-navy-800 p-6">
+      <div className="mb-5 flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-slate-300">Clips ({clips.length})</h2>
+        <Button size="sm" onClick={onOpenEditor}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+          </svg>
+          Add New Clip
+        </Button>
+      </div>
+      <div className="space-y-2">
+        {clips.map((clip) => (
+          <div
+            key={clip.id}
+            onClick={() => onEditClip(clip)}
+            className="flex cursor-pointer items-center gap-3 rounded-xl border border-navy-700 bg-navy-900/40 px-4 py-3 transition hover:border-navy-600 hover:bg-navy-800/60"
+          >
+            <div className="h-10 w-14 shrink-0 overflow-hidden rounded-lg border border-navy-700 bg-navy-850">
+              {(clip.approvedImageUrl || clip.imageVersions?.[clip.imageVersions.length - 1]?.url) ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={clip.approvedImageUrl || clip.imageVersions[clip.imageVersions.length - 1].url}
+                  alt=""
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center text-slate-600 text-base">🎬</div>
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium text-slate-200">
+                {clip.sceneLabel || `Scene ${clip.order + 1}`}
+              </p>
+              <p className="text-xs capitalize text-slate-500">{clip.status}</p>
+            </div>
+            {clip.approvedVideoUrl && (
+              <span className="shrink-0 rounded-full bg-teal-500/10 px-2 py-0.5 text-[10px] font-medium text-teal-400">
+                ▶ video
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+    </main>
   );
 }
 

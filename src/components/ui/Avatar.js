@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import clsx from "clsx";
 import { initials } from "@/lib/format";
 
@@ -7,6 +8,7 @@ import { initials } from "@/lib/format";
 //   "initials" (default) — name initials
 //   "neutral"            — a plain grey circle with a generic person silhouette
 export function Avatar({ src, name, size = 40, className, fallback = "initials" }) {
+  const [imgError, setImgError] = useState(false);
   return (
     <div
       className={clsx(
@@ -15,9 +17,9 @@ export function Avatar({ src, name, size = 40, className, fallback = "initials" 
       )}
       style={{ width: size, height: size }}
     >
-      {src ? (
+      {src && !imgError ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={src} alt={name || ""} className="h-full w-full object-cover" />
+        <img src={src} alt={name || ""} className="h-full w-full object-cover" onError={() => setImgError(true)} />
       ) : fallback === "neutral" ? (
         <div className="flex h-full w-full items-center justify-center bg-navy-700 text-slate-500">
           <svg

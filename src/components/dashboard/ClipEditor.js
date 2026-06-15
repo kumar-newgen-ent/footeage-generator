@@ -19,7 +19,7 @@ import { GenerationOverlay } from "@/components/ui/GenerationOverlay";
 import { ImageReview } from "./ImageReview";
 import { VideoGeneration } from "./VideoGeneration";
 
-export function ClipEditor({ onAddCharacter }) {
+export function ClipEditor({ onAddCharacter, onBack }) {
   const { clips, activeClipId, setActiveClipId, createClip, project } =
     useProject();
   const toast = useToast();
@@ -73,13 +73,14 @@ export function ClipEditor({ onAddCharacter }) {
       clip={activeClip}
       onAddCharacter={onAddCharacter}
       onCreateClip={handleCreate}
+      onBack={onBack}
     />
   );
 }
 
 /* ------------------------------------------------------------------ */
 
-function ClipWorkspace({ clip, onAddCharacter, onCreateClip }) {
+function ClipWorkspace({ clip, onAddCharacter, onCreateClip, onBack }) {
   const { updateClip } = useProject();
 
   // Determine the step from clip data, with local override for navigation.
@@ -101,6 +102,17 @@ function ClipWorkspace({ clip, onAddCharacter, onCreateClip }) {
       {/* Header */}
       <div className="flex shrink-0 items-center justify-between border-b border-navy-800 px-5 py-3">
         <div className="flex items-center gap-3">
+          {onBack && (
+            <button
+              onClick={onBack}
+              className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-slate-400 transition hover:bg-navy-800 hover:text-slate-100"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                <path d="M15 18l-6-6 6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              Clips
+            </button>
+          )}
           <EditableLabel
             value={clip.sceneLabel}
             onChange={(v) => updateClip(clip.id, { sceneLabel: v })}
@@ -181,52 +193,34 @@ function BuildStep({ clip, size, onAddCharacter, onGenerated }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, scenario, location, customLocation]);
 
-  // Live prompt preview — regenerate when build inputs change (not on prompt edits).
-  const signature = JSON.stringify({
-    s: selected,
-    scenario,
-    location,
-    customLocation,
-    size,
-    style: project?.styleLocked ? project?.styleData?.descriptor : null,
-  });
-  const promptTimer = useRef(null);
-  const firstRun = useRef(true);
-  useEffect(() => {
-    // Don't clobber an existing user/edited prompt on initial mount.
-    if (firstRun.current) {
-      firstRun.current = false;
-      if (promptText) return;
+  const buildPrompt = async () => {
+    if (!selectedChars.length && !scenario.trim()) {
+      return toast.error("Add at least one character or describe the scenario first");
     }
-    if (!selectedChars.length && !scenario.trim()) return;
-    clearTimeout(promptTimer.current);
     setPromptLoading(true);
-    promptTimer.current = setTimeout(async () => {
-      try {
-        const { promptText: pt } = await Generate.prompt({
-          characters: selectedChars.map((c) => ({
-            name: c.name,
-            role: c.role,
-            appearanceDescription: c.appearanceDescription,
-          })),
-          scenario,
-          location,
-          customLocation,
-          clipLength: FIXED_CLIP_LENGTH,
-          size,
-          styleData: project?.styleLocked ? project?.styleData : null,
-        });
-        setPromptText(pt);
-        updateClip(clip.id, { promptText: pt });
-      } catch (err) {
-        toast.error(`Prompt: ${err.message}`);
-      } finally {
-        setPromptLoading(false);
-      }
-    }, 800);
-    return () => clearTimeout(promptTimer.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature]);
+    try {
+      const { promptText: pt } = await Generate.prompt({
+        characters: selectedChars.map((c) => ({
+          name: c.name,
+          role: c.role,
+          appearanceDescription: c.appearanceDescription,
+        })),
+        scenario,
+        location,
+        customLocation,
+        clipLength: FIXED_CLIP_LENGTH,
+        size,
+        styleData: project?.styleLocked ? project?.styleData : null,
+        imageStyleLock: project?.imageStyleLock || null,
+      });
+      setPromptText(pt);
+      updateClip(clip.id, { promptText: pt });
+    } catch (err) {
+      toast.error(`Prompt: ${err.message}`);
+    } finally {
+      setPromptLoading(false);
+    }
+  };
 
   const toggleChar = (id) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
@@ -259,6 +253,7 @@ function BuildStep({ clip, size, onAddCharacter, onGenerated }) {
           version,
           prompt: promptText,
           size,
+          provider: "evolink",
         },
         signal
       )
@@ -385,42 +380,57 @@ function BuildStep({ clip, size, onAddCharacter, onGenerated }) {
         />
       </Section>
 
-      {/* Section C — Live prompt */}
-      <Section letter="C" title="Live prompt preview">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs text-slate-500">
-            {promptLoading ? (
-              <>
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-teal-400" />
-                Building the prompt…
-              </>
-            ) : (
-              "Editable — refine the prompt before generating"
+      {/* Section C — Prompt */}
+      <Section letter="C" title="Image prompt">
+        <Button
+          onClick={buildPrompt}
+          loading={promptLoading}
+          disabled={promptLoading}
+          className="mb-4 w-full"
+        >
+          {promptText ? "Rebuild Prompt" : "Build Prompt"}
+        </Button>
+        {promptText ? (
+          <>
+            <div className="mb-2 flex items-center justify-between">
+              <p className="text-xs text-slate-500">Editable — refine before generating</p>
+              <button
+                onClick={copyPrompt}
+                className="text-xs font-medium text-teal-400 hover:text-teal-300"
+              >
+                {copied ? "Copied!" : "Copy"}
+              </button>
+            </div>
+            <textarea
+              rows={6}
+              className="input-base min-h-[8rem] resize-y font-mono text-[13px] leading-relaxed"
+              value={promptText}
+              onChange={(e) => setPromptText(e.target.value)}
+            />
+            {project?.styleLocked && project?.styleData && (
+              <p className="mt-2 flex items-center gap-1.5 text-[11px] text-teal-400/80">
+                🔒 Locked style applied: {project.styleData.descriptor}
+              </p>
             )}
-          </div>
-          <button
-            onClick={copyPrompt}
-            className="text-xs font-medium text-teal-400 hover:text-teal-300"
-          >
-            {copied ? "Copied!" : "Copy"}
-          </button>
-        </div>
-        <textarea
-          rows={6}
-          className="input-base min-h-[8rem] resize-y font-mono text-[13px] leading-relaxed"
-          value={promptText}
-          onChange={(e) => setPromptText(e.target.value)}
-          placeholder="Fill in characters and scenario above — the prompt builds automatically."
-        />
-        {project?.styleLocked && project?.styleData && (
-          <p className="mt-2 flex items-center gap-1.5 text-[11px] text-teal-400/80">
-            🔒 Locked style applied: {project.styleData.descriptor}
+          </>
+        ) : (
+          <p className="text-center text-xs text-slate-500">
+            Fill in characters and scenario above, then click Build Prompt.
           </p>
         )}
       </Section>
 
       {/* Section D — Generate */}
       <Section letter="D" title="Generate image">
+        {/* Warn if any selected character has no base image (needed for reference) */}
+        {selectedChars
+          .filter((c) => !c.imageUrl)
+          .map((c) => (
+            <p key={c.id} className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[12px] text-amber-300">
+              ⚠ Character <strong>{c.name}</strong> has no base image yet. Generate or assign an image to this character first for best consistency results.
+            </p>
+          ))}
+
         <div className="relative">
           <Button
             size="lg"

@@ -2,28 +2,8 @@ import "server-only";
 import { promises as fs } from "fs";
 import path from "path";
 
-/**
- * Local filesystem storage (replaces Google Cloud Storage).
- * Files live under /public/generated/<storagePath> and are served by Next at
- * /generated/<storagePath>. The relative <storagePath> is what we persist as
- * the "gcsPath" field so the rest of the app is unchanged.
- */
+const PUBLIC_DIR = path.join(process.cwd(), "public", "generated");
 
-const ROOT = path.join(process.cwd(), "public", "generated");
-
-function absFor(storagePath) {
-  // Normalize and guard against path traversal.
-  const safe = storagePath.replace(/^[/\\]+/, "");
-  const abs = path.join(ROOT, safe);
-  if (!abs.startsWith(ROOT)) throw new Error("Invalid storage path");
-  return abs;
-}
-
-function urlFor(storagePath) {
-  return `/generated/${storagePath.replace(/^[/\\]+/, "").split(path.sep).join("/")}`;
-}
-
-// Object path builders (kept identical to the previous GCS layout).
 export const paths = {
   characterImage: (projectId, characterId, n) =>
     `projects/${projectId}/characters/${characterId}/v${n}.png`,
@@ -34,51 +14,78 @@ export const paths = {
   poolImage: (presetId) => `pool/${presetId}.png`,
 };
 
-/**
- * Write a buffer to local storage and return its served URL.
- * @returns {Promise<{ gcsPath: string, url: string }>}
- */
-export async function uploadBuffer(storagePath, buffer /*, contentType */) {
-  const abs = absFor(storagePath);
+export async function uploadBuffer(storagePath, buffer) {
+  const abs = path.join(PUBLIC_DIR, storagePath);
   await fs.mkdir(path.dirname(abs), { recursive: true });
   await fs.writeFile(abs, buffer);
-  return { gcsPath: storagePath, url: urlFor(storagePath) };
+  const url = `/generated/${storagePath.split(path.sep).join("/")}`;
+  console.log(`[storage] saved ${storagePath}`);
+  return { gcsPath: storagePath, url };
 }
 
-/** Read a stored object as a Buffer (used for export zipping & video source). */
-export async function downloadBuffer(storagePath) {
-  return fs.readFile(absFor(storagePath));
+export async function downloadBuffer(pathOrUrl) {
+  if (/^https?:\/\//.test(pathOrUrl)) {
+    const res = await fetch(pathOrUrl);
+    if (!res.ok) throw new Error(`Failed to fetch asset (${res.status}): ${pathOrUrl}`);
+    return Buffer.from(await res.arrayBuffer());
+  }
+  // Strip /generated/ prefix if present — imageUrl includes it but PUBLIC_DIR already points there
+  const safe = pathOrUrl.replace(/^\/generated\//, "").replace(/^[/\\]+/, "");
+  const abs = path.join(PUBLIC_DIR, safe);
+  return fs.readFile(abs);
 }
 
-/** Whether a stored object exists. */
-export async function exists(storagePath) {
+export async function exists(pathOrUrl) {
+  if (/^https?:\/\//.test(pathOrUrl)) return true;
   try {
-    await fs.access(absFor(storagePath));
+    const safe = pathOrUrl.replace(/^[/\\]+/, "");
+    const abs = path.join(PUBLIC_DIR, safe);
+    await fs.access(abs);
     return true;
   } catch {
     return false;
   }
 }
 
-export function publicUrl(storagePath) {
-  return urlFor(storagePath);
+export function publicUrl(pathOrUrl) {
+  if (/^https?:\/\//.test(pathOrUrl)) return pathOrUrl;
+  return `/generated/${pathOrUrl.replace(/^[/\\]+/, "").split(path.sep).join("/")}`;
 }
 
-/** Fetch a remote URL into a Buffer (Fal / Runway return URLs). */
 export async function fetchToBuffer(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed to fetch asset: ${res.status}`);
-  const arrayBuf = await res.arrayBuffer();
-  return Buffer.from(arrayBuf);
+  return Buffer.from(await res.arrayBuffer());
 }
 
-/** Detect image mime from magic bytes. */
 export function detectImageMime(buffer) {
   if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff)
     return "image/jpeg";
   if (buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47)
     return "image/png";
-  if (buffer.length >= 12 && buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50)
+  if (
+    buffer.length >= 12 &&
+    buffer[8] === 0x57 &&
+    buffer[9] === 0x45 &&
+    buffer[10] === 0x42 &&
+    buffer[11] === 0x50
+  )
     return "image/webp";
   return "image/png";
+}
+
+// Pool images are cached by their presence on disk — no separate JSON needed.
+export async function getPoolUrl(presetId) {
+  const storagePath = paths.poolImage(presetId);
+  const abs = path.join(PUBLIC_DIR, storagePath);
+  try {
+    await fs.access(abs);
+    return `/generated/${storagePath}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function setPoolUrl() {
+  // no-op: uploadBuffer already wrote the file; getPoolUrl reads from disk
 }
