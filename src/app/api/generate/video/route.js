@@ -2,7 +2,9 @@ import { ok, fail, handler, readJson } from "@/lib/http";
 import { startVideoGeneration } from "@/lib/evolinkVideo";
 import { downloadBuffer, fetchToBuffer, detectImageMime } from "@/lib/storage";
 import { INTEGRITY_RULES, buildVideoPrompt } from "@/lib/videoPromptBuilder";
-import sharp from "sharp";
+
+let sharp;
+try { sharp = (await import("sharp")).default; } catch { /* sharp unavailable — skip resize */ }
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -30,11 +32,17 @@ async function loadImage({ imageGcsPath, imageUrl, resizeForAnalysis = false }) 
 
   // For prompt analysis we only need a small image — downscale to max 768px wide
   // so the base64 payload sent to Gemini is small and the API responds faster.
-  const analysisBuf = resizeForAnalysis
-    ? await sharp(buf).resize({ width: 768, withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer()
-    : buf;
+  // Falls back to the original buffer if sharp is unavailable (e.g. binary not compiled for this platform).
+  let analysisBuf = buf;
+  if (resizeForAnalysis && sharp) {
+    try {
+      analysisBuf = await sharp(buf).resize({ width: 768, withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+    } catch (err) {
+      console.warn("[video] sharp resize failed, using original buffer:", err.message);
+    }
+  }
 
-  const mimeType = resizeForAnalysis ? "image/jpeg" : detectImageMime(buf);
+  const mimeType = (resizeForAnalysis && analysisBuf !== buf) ? "image/jpeg" : detectImageMime(buf);
   const imageBase64 = analysisBuf.toString("base64");
   const promptImage = `data:${detectImageMime(buf)};base64,${buf.toString("base64")}`;
   return { mimeType, imageBase64, promptImage };
