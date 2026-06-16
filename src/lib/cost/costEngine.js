@@ -10,7 +10,9 @@
  * always returns a finite number, so it can never break a generation flow.
  *
  * Scope: in-memory, per browser session. Resets on full page reload or via
- * `reset()`. Events flagged `placeholder: true` are recorded at $0.
+ * `reset()`. Events flagged `placeholder: true` are still costed at the real
+ * estimated price (so local testing with placeholder assets reflects what the
+ * live API call would actually cost) — the flag is kept only for a UI tag.
  */
 
 import { PRICING, resolveModel, resolutionTier } from "./pricing";
@@ -47,12 +49,12 @@ function emit() {
  * @param {string} [event.size]      aspect-ratio / resolution hint
  * @param {number} [event.durationSeconds]
  * @param {number} [event.count]     number of images (default 1)
- * @param {boolean} [event.placeholder]  true → $0 (local test stand-ins)
+ * @param {boolean} [event.placeholder]  marks a local test stand-in; still
+ *        costed at the real estimated price (flag is for display only)
  * @returns {number} USD, always finite & >= 0
  */
 export function estimate(event = {}) {
   try {
-    if (event.placeholder) return 0;
     const { kind } = event;
     const d = PRICING.defaults;
 

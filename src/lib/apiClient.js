@@ -99,7 +99,15 @@ export const Generate = {
       return r;
     }),
   placeholder: (payload, signal) =>
-    api.post("/api/generate/placeholder", payload, signal),
+    api.post("/api/generate/placeholder", payload, signal).then((r) => {
+      trackCost({
+        kind: "image",
+        size: payload?.size,
+        label: "image (placeholder)",
+        placeholder: true,
+      });
+      return r;
+    }),
   videoStart: (payload, signal) =>
     api.post("/api/generate/video", payload, signal).then((r) => {
       // consistent_series video runs on Runway gen4_turbo (src/lib/runway.js).
@@ -115,7 +123,16 @@ export const Generate = {
   videoPoll: (payload, signal) =>
     api.post("/api/generate/video/poll", payload, signal),
   videoPlaceholder: (payload, signal) =>
-    api.post("/api/generate/video/placeholder", payload, signal),
+    api.post("/api/generate/video/placeholder", payload, signal).then((r) => {
+      trackCost({
+        kind: "video",
+        provider: "runway",
+        durationSeconds: 8,
+        label: "video (placeholder)",
+        placeholder: true,
+      });
+      return r;
+    }),
   style: (payload, signal) =>
     api.post("/api/generate/style", payload, signal).then((r) => {
       trackCost({ kind: "llm", label: "style extract" });

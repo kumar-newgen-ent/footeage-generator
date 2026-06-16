@@ -38,6 +38,25 @@ body {
   border: 2px solid transparent;
 }
 
+/* OneFrame Live Ledger — one-shot flash when the running total changes. */
+@keyframes ledger-pulse {
+  0% {
+    transform: scale(1);
+    text-shadow: none;
+  }
+  30% {
+    transform: scale(1.06);
+    text-shadow: 0 0 18px rgba(0, 177, 148, 0.55);
+  }
+  100% {
+    transform: scale(1);
+    text-shadow: none;
+  }
+}
+.animate-ledger-pulse {
+  animation: ledger-pulse 600ms ease-out;
+}
+
 @layer components {
   .input-base {
     @apply w-full rounded-lg border border-navy-700 bg-navy-850 px-3.5 py-2.5 text-sm text-slate-100

@@ -349,6 +349,7 @@ export function UploadFootageClipEditor({
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed to load placeholder");
+      trackCost({ kind: "video", provider: "evolink", durationSeconds: 8, label: "video (placeholder)", placeholder: true });
       const { videoUrl, updatedClip } = json.data;
       pendingJumpToLastRef.current = true;
       setVideoVersions((prev) => {
