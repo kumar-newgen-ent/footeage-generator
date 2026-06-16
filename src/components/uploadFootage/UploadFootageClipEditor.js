@@ -5,6 +5,7 @@ import { useProject } from "@/lib/ProjectContext";
 import { useToast } from "@/components/ui/Toast";
 import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
+import { trackCost } from "@/lib/cost/costEngine";
 
 const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -269,6 +270,7 @@ export function UploadFootageClipEditor({
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed to build prompt");
+      trackCost({ kind: "llm", label: "motion prompt (vision)" });
       const { visiblePrompt: vp, updatedClip } = json.data;
       setVisiblePrompt(vp);
       setEditedPrompt(vp);
@@ -307,6 +309,7 @@ export function UploadFootageClipEditor({
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed to start generation");
+      trackCost({ kind: "video", provider: "evolink", durationSeconds: 8, label: "video (seedance)" });
       const { taskId: tid } = json.data;
       setTaskId(tid);
       startPolling(tid);
@@ -413,6 +416,7 @@ export function UploadFootageClipEditor({
       });
       const buildJson = await buildRes.json();
       if (!buildRes.ok || !buildJson.ok) throw new Error(buildJson.error || "Failed to rebuild prompt");
+      trackCost({ kind: "llm", label: "motion prompt (vision)" });
       const newPrompt = buildJson.data.visiblePrompt;
       setVisiblePrompt(newPrompt);
       setEditedPrompt(newPrompt);
@@ -430,6 +434,7 @@ export function UploadFootageClipEditor({
       });
       const genJson = await genRes.json();
       if (!genRes.ok || !genJson.ok) throw new Error(genJson.error || "Failed to start regeneration");
+      trackCost({ kind: "video", provider: "evolink", durationSeconds: 8, label: "video (seedance)" });
       const { taskId: tid } = genJson.data;
       setTaskId(tid);
       startPolling(tid);

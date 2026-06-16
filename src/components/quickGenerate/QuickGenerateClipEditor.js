@@ -5,6 +5,7 @@ import { useProject } from "@/lib/ProjectContext";
 import { useToast } from "@/components/ui/Toast";
 import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
+import { trackCost } from "@/lib/cost/costEngine";
 
 const MAX_DESC = 500;
 const POLL_INTERVAL_MS = 5000;
@@ -221,6 +222,7 @@ export function QuickGenerateClipEditor({ onDone, onRequestExport, editClip, dup
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed to build prompt");
+      trackCost({ kind: "llm", label: "image prompt" });
       const { imagePrompt: ip, clipId: newClipId, updatedClip } = json.data;
       setImagePrompt(ip);
       setEditedImagePrompt(ip);
@@ -280,6 +282,7 @@ export function QuickGenerateClipEditor({ onDone, onRequestExport, editClip, dup
       clearTimeout(imageGenTimeoutRef.current);
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed to generate image");
+      trackCost({ kind: "image", provider, size: style.aspectRatio || "16:9", label: "quick image" });
       const { clip } = json.data;
       if (!clipId) {
         setClipId(clip.id);
@@ -371,6 +374,7 @@ export function QuickGenerateClipEditor({ onDone, onRequestExport, editClip, dup
       clearTimeout(imageGenTimeoutRef.current);
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed to regenerate");
+      trackCost({ kind: "image", provider, size: style.aspectRatio || "16:9", label: "quick image (regen)" });
       const { clip } = json.data;
       setClips((prev) => prev.map((c) => (c.id === clip.id ? clip : c)));
       const deduped = deduplicateByUrl(clip.imageVersions);
@@ -472,6 +476,7 @@ export function QuickGenerateClipEditor({ onDone, onRequestExport, editClip, dup
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed to start generation");
+      trackCost({ kind: "video", provider: "evolink", durationSeconds: 8, label: "video (seedance)" });
       setTaskId(json.data.taskId);
       startPolling(json.data.taskId);
     } catch (err) {

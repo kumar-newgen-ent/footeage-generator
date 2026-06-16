@@ -5,6 +5,7 @@ import { useProject } from "@/lib/ProjectContext";
 import { useToast } from "@/components/ui/Toast";
 import { useGeneration } from "@/lib/useGeneration";
 import { Generate } from "@/lib/apiClient";
+import { trackCost } from "@/lib/cost/costEngine";
 import { CLIP_STATUS, PROJECT_STATUS, FIXED_CLIP_LENGTH } from "@/lib/constants";
 import { Button } from "@/components/ui/Button";
 import { AspectFrame } from "@/components/ui/AspectFrame";
@@ -69,6 +70,7 @@ export function VideoGeneration({ clip, size, onBack, onApproved }) {
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed to build prompt");
+      trackCost({ kind: "llm", label: "motion prompt (vision)" });
       setVisiblePrompt(json.data.visiblePrompt);
       setEditedPrompt(json.data.visiblePrompt);
     } catch (err) {
@@ -144,6 +146,7 @@ export function VideoGeneration({ clip, size, onBack, onApproved }) {
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed to rebuild prompt");
+      trackCost({ kind: "llm", label: "motion prompt (vision)" });
       const newPrompt = json.data.visiblePrompt;
       setVisiblePrompt(newPrompt);
       setEditedPrompt(newPrompt);

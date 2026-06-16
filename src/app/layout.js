@@ -1,5 +1,6 @@
 import "./globals.css";
 import { ToastProvider } from "@/components/ui/Toast";
+import CostIndicator from "@/components/cost/CostIndicator";
 
 export const metadata = {
   title: "Footage Generator",
@@ -12,6 +13,7 @@ export default function RootLayout({ children }) {
     <html lang="en">
       <body>
         <ToastProvider>{children}</ToastProvider>
+        <CostIndicator />
       </body>
     </html>
   );

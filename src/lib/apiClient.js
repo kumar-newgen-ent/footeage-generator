@@ -1,5 +1,7 @@
 "use client";
 
+import { trackCost } from "@/lib/cost/costEngine";
+
 /**
  * Thin fetch wrapper for our /api routes. Unwraps { ok, data, error } and
  * throws an Error carrying the server `code` (e.g. "TIMEOUT") on failure.
@@ -67,19 +69,58 @@ export const Clips = {
 };
 
 // Generation
+// Each generation call also emits a cost estimate to the decoupled costEngine
+// (OneFrame cost tracker). Cost is recorded on success only; trackCost never
+// throws, so it can't affect generation behaviour.
 export const Generate = {
-  prompt: (payload, signal) => api.post("/api/generate/prompt", payload, signal),
-  image: (payload, signal) => api.post("/api/generate/image", payload, signal),
+  prompt: (payload, signal) =>
+    api.post("/api/generate/prompt", payload, signal).then((r) => {
+      trackCost({ kind: "llm", label: "prompt" });
+      return r;
+    }),
+  image: (payload, signal) =>
+    api.post("/api/generate/image", payload, signal).then((r) => {
+      trackCost({
+        kind: "image",
+        provider: payload?.provider,
+        size: payload?.size,
+        label: payload?.target?.type === "character" ? "character" : "clip image",
+      });
+      return r;
+    }),
   character: (payload, signal) =>
-    api.post("/api/generate/character", payload, signal),
+    api.post("/api/generate/character", payload, signal).then((r) => {
+      trackCost({
+        kind: "image",
+        provider: payload?.provider || "gemini",
+        size: payload?.size,
+        label: "character",
+      });
+      return r;
+    }),
   placeholder: (payload, signal) =>
     api.post("/api/generate/placeholder", payload, signal),
-  videoStart: (payload, signal) => api.post("/api/generate/video", payload, signal),
+  videoStart: (payload, signal) =>
+    api.post("/api/generate/video", payload, signal).then((r) => {
+      // consistent_series video runs on Runway gen4_turbo (src/lib/runway.js).
+      trackCost({
+        kind: "video",
+        provider: "runway",
+        size: payload?.size,
+        durationSeconds: payload?.durationSeconds,
+        label: "video (runway)",
+      });
+      return r;
+    }),
   videoPoll: (payload, signal) =>
     api.post("/api/generate/video/poll", payload, signal),
   videoPlaceholder: (payload, signal) =>
     api.post("/api/generate/video/placeholder", payload, signal),
-  style: (payload, signal) => api.post("/api/generate/style", payload, signal),
+  style: (payload, signal) =>
+    api.post("/api/generate/style", payload, signal).then((r) => {
+      trackCost({ kind: "llm", label: "style extract" });
+      return r;
+    }),
   quickImage: (payload, signal) => api.post("/api/generate/quick-image", payload, signal),
   uploadFootage: (payload, signal) => api.post("/api/generate/upload-footage", payload, signal),
 };
