@@ -1,8 +1,25 @@
 import "server-only";
 import { promises as fs } from "fs";
 import path from "path";
+import { assertSafeOutboundUrl, isRemoteUrl } from "@/lib/security/ssrf";
+import { SecurityError } from "@/lib/security/errors";
 
 const PUBLIC_DIR = path.join(process.cwd(), "public", "generated");
+
+// Resolve a user-supplied relative path inside PUBLIC_DIR, blocking traversal
+// (e.g. "../../etc/passwd"). Throws SecurityError if it escapes the root.
+function resolveInsidePublic(rel) {
+  const safe = rel.replace(/^\/generated\//, "").replace(/^[/\\]+/, "");
+  const abs = path.resolve(PUBLIC_DIR, safe);
+  const root = path.resolve(PUBLIC_DIR);
+  if (abs !== root && !abs.startsWith(root + path.sep)) {
+    throw new SecurityError(`path traversal blocked: ${rel}`, {
+      code: "PATH_TRAVERSAL",
+      safeMessage: "Invalid asset path.",
+    });
+  }
+  return abs;
+}
 
 export const paths = {
   characterImage: (projectId, characterId, n) =>
@@ -24,14 +41,14 @@ export async function uploadBuffer(storagePath, buffer) {
 }
 
 export async function downloadBuffer(pathOrUrl) {
-  if (/^https?:\/\//.test(pathOrUrl)) {
+  if (isRemoteUrl(pathOrUrl)) {
+    await assertSafeOutboundUrl(pathOrUrl); // SSRF guard for user-influenced URLs
     const res = await fetch(pathOrUrl);
     if (!res.ok) throw new Error(`Failed to fetch asset (${res.status}): ${pathOrUrl}`);
     return Buffer.from(await res.arrayBuffer());
   }
   // Strip /generated/ prefix if present — imageUrl includes it but PUBLIC_DIR already points there
-  const safe = pathOrUrl.replace(/^\/generated\//, "").replace(/^[/\\]+/, "");
-  const abs = path.join(PUBLIC_DIR, safe);
+  const abs = resolveInsidePublic(pathOrUrl); // blocks ../ traversal
   return fs.readFile(abs);
 }
 
@@ -53,6 +70,7 @@ export function publicUrl(pathOrUrl) {
 }
 
 export async function fetchToBuffer(url) {
+  if (isRemoteUrl(url)) await assertSafeOutboundUrl(url); // SSRF guard
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed to fetch asset: ${res.status}`);
   return Buffer.from(await res.arrayBuffer());

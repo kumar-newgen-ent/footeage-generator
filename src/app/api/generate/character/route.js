@@ -11,6 +11,7 @@ import { listCharacters } from "@/lib/store";
 import { buildGenerationRules, UNIQUENESS_INSTRUCTION } from "@/lib/characterRules";
 import { withTimeout } from "@/lib/withTimeout";
 import { GENERATION_TIMEOUT_MS } from "@/lib/constants";
+import { assertCleanUserText, TEXT_LIMITS } from "@/lib/security/promptGuard";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -48,6 +49,9 @@ export const POST = handler(async (req) => {
   if (!prompt || prompt.trim().length < 5) {
     return fail("A prompt is required to generate a character", 400);
   }
+  // Security gate: user prompt is concatenated before the hidden framing /
+  // uniqueness rules — block injection attempts to override them.
+  const cleanPrompt = assertCleanUserText(prompt, { field: "prompt", maxLen: TEXT_LIMITS.description });
 
   // Silently gather existing approved character images as Gemini Vision refs.
   const references = [];
@@ -73,7 +77,7 @@ export const POST = handler(async (req) => {
   // the user submitted — so even if the user clears or rewrites the prompt box,
   // composition consistency is still enforced. The silent face-uniqueness
   // instruction is appended last, when reference images exist.
-  let finalPrompt = `${prompt.trim()}\n\n${buildGenerationRules(role)}`;
+  let finalPrompt = `${cleanPrompt}\n\n${buildGenerationRules(role)}`;
   if (references.length) finalPrompt += `\n\n${UNIQUENESS_INSTRUCTION}`;
 
   const image = await withTimeout(
@@ -90,7 +94,7 @@ export const POST = handler(async (req) => {
     version,
     url,
     gcsPath,
-    prompt,
+    prompt: cleanPrompt,
     createdAt: new Date().toISOString(),
   });
-});
+}, { rateLimit: "generate" });

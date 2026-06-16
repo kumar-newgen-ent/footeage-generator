@@ -25,6 +25,6 @@ export const POST = handler(async (req) => {
     }
   }
 
-  const styleData = await extractStyle(body);
+  const styleData = await extractStyle(body); // promptText/scenario gated inside extractStyle
   return ok({ styleData });
-});
+}, { rateLimit: "generate" });

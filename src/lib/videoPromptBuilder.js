@@ -1,5 +1,12 @@
 import "server-only";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import {
+  GUARD_PREAMBLE,
+  VISION_GUARD,
+  assertCleanUserText,
+  wrapUntrusted,
+  TEXT_LIMITS,
+} from "@/lib/security/promptGuard";
 
 export const INTEGRITY_RULES =
   "STRICT REQUIREMENTS: Maintain exact visual fidelity to the source image throughout the entire video. Do not change the appearance, clothing, hair, or position of any person. Do not alter the background, location, furniture, walls, or any objects in the scene. Do not add or remove any people or objects. Preserve the exact lighting conditions from the source image. All motion must consist of natural human movements only — no exaggerated gestures, no physically impossible actions, no sudden jumps, teleportation, or scene cuts. Camera movement must be minimal and stable. The output video must look like a natural, seamless animation of the still image. All human movements must be physically realistic with natural weight and momentum. Facial expressions must match the emotional context of the scene. Motion must feel like real humans reacting authentically, not like 3D animation or puppets.";
@@ -25,7 +32,9 @@ export async function analyzeImage(imageBase64, mimeType) {
           parts: [
             { inlineData: { data: imageBase64, mimeType } },
             {
-              text: `Analyse this image carefully and provide a concise factual description covering:
+              text: `${VISION_GUARD}
+
+Analyse this image carefully and provide a concise factual description covering:
 1. Number of people and their appearance (clothing, approximate age, gender)
 2. The setting and location (indoor/outdoor, room type, furniture, background)
 3. Lighting conditions (bright, dim, natural, artificial)
@@ -46,12 +55,19 @@ Keep the description factual and visual. Maximum 80 words.`,
 }
 
 export async function enhanceMotionDesc(userDescription) {
+  // Security gate (before try, so a block propagates instead of being swallowed).
+  const cleanDesc = assertCleanUserText(userDescription, {
+    field: "userDescription",
+    maxLen: TEXT_LIMITS.motion,
+  });
   try {
     const client = getGemini();
-    if (!client) return userDescription;
+    if (!client) return cleanDesc;
     const model = client.getGenerativeModel({ model: "gemini-3.1-flash-image" });
     const result = await model.generateContent(
-      `You are an expert video generation prompt engineer who specializes in human behavior, body language, and emotional expression. Your job is to take a user's simple motion description and transform it into a precise, physically detailed, emotionally rich video generation prompt.
+      `${GUARD_PREAMBLE}
+
+You are an expert video generation prompt engineer who specializes in human behavior, body language, and emotional expression. Your job is to take a user's simple motion description and transform it into a precise, physically detailed, emotionally rich video generation prompt.
 
 You must think like a film director giving exact instructions to an actor. Every action has:
 - A physical trigger (what causes the movement)
@@ -75,13 +91,14 @@ EXAMPLE INPUT: 'client gets furious and throws paper at manager, manager is shoc
 
 EXAMPLE OUTPUT: 'The client's expression hardens suddenly — jaw clenching, eyes narrowing to slits. His right hand snatches the document from the desk with sharp explosive force and flings it across the table toward the manager. Papers scatter mid-air. The manager's head snaps back slightly, eyes wide open in genuine shock, both hands rising instinctively from the table surface, body leaning away.'
 
-Now transform this user description into a precise physical prompt: ${userDescription}`
+Now transform this user description into a precise physical prompt:
+${wrapUntrusted("MOTION", cleanDesc)}`
     );
     const text = result?.response?.text?.()?.trim();
-    return text && text.length > 10 ? text : userDescription;
+    return text && text.length > 10 ? text : cleanDesc;
   } catch (err) {
     console.error("[videoPromptBuilder] enhance motion failed:", err.message);
-    return userDescription;
+    return cleanDesc;
   }
 }
 
@@ -97,7 +114,9 @@ export async function generateAutoMotion(imageBase64, mimeType) {
           parts: [
             { inlineData: { data: imageBase64, mimeType } },
             {
-              text: `You are an expert video generation prompt engineer. Analyse this image and create a compelling motion prompt for animating it into video footage.
+              text: `${VISION_GUARD}
+
+You are an expert video generation prompt engineer. Analyse this image and create a compelling motion prompt for animating it into video footage.
 
 The motion should be:
 1. Natural and physically realistic for the people and setting shown
@@ -125,6 +144,12 @@ Do not change the setting, people, clothing, or background. Focus purely on brin
  * Returns the visible portion only — callers append INTEGRITY_RULES before sending to the model.
  */
 export async function buildVideoPrompt(imageBase64, mimeType, mode, userDescription, regenerating, previousFeedback) {
+  // Security gate: block injection/over-length before either prompt is built.
+  // (No delimiter-wrapping in the visible prompt — it goes to an image→video
+  // model and is shown in the editable box, so we keep it as clean text.)
+  const cleanDesc = assertCleanUserText(userDescription, { field: "userDescription", maxLen: TEXT_LIMITS.motion });
+  const cleanFeedback = assertCleanUserText(previousFeedback, { field: "previousFeedback", maxLen: TEXT_LIMITS.feedback });
+
   let visiblePrompt;
 
   if (mode === "auto") {
@@ -133,22 +158,22 @@ export async function buildVideoPrompt(imageBase64, mimeType, mode, userDescript
     // analyzeImage (vision) and enhanceMotionDesc (text-only) are independent — run in parallel.
     const [imageAnalysis, enhanced] = await Promise.all([
       analyzeImage(imageBase64, mimeType),
-      userDescription?.trim()
-        ? enhanceMotionDesc(userDescription)
+      cleanDesc
+        ? enhanceMotionDesc(cleanDesc)
         : Promise.resolve("Animate with natural ambient motion — breathing, subtle shifts in weight, soft environmental movement."),
     ]);
     visiblePrompt = `${imageAnalysis} ${enhanced}`;
   }
 
   if (regenerating) {
-    if (previousFeedback?.trim()) {
-      visiblePrompt += ` User feedback: ${previousFeedback.trim()}. Fix this specifically. Also ensure all movements are physically natural with genuine emotional weight and momentum.`;
+    if (cleanFeedback) {
+      visiblePrompt += ` User feedback: ${cleanFeedback}. Fix this specifically. Also ensure all movements are physically natural with genuine emotional weight and momentum.`;
     } else {
       visiblePrompt +=
         " Previous generation showed artificial robotic movement. This time produce physically realistic human motion with genuine emotional expression. Every movement must have natural weight, momentum, and emotional authenticity. Make it look like real humans reacting to a real situation.";
     }
-  } else if (previousFeedback?.trim()) {
-    visiblePrompt += ` User feedback: ${previousFeedback.trim()}.`;
+  } else if (cleanFeedback) {
+    visiblePrompt += ` User feedback: ${cleanFeedback}.`;
   }
 
   return visiblePrompt;

@@ -2,6 +2,7 @@ import { ok, fail, handler, readJson } from "@/lib/http";
 import { startVideoGeneration } from "@/lib/evolinkVideo";
 import { downloadBuffer, fetchToBuffer, detectImageMime } from "@/lib/storage";
 import { INTEGRITY_RULES, buildVideoPrompt } from "@/lib/videoPromptBuilder";
+import { assertCleanUserText, TEXT_LIMITS } from "@/lib/security/promptGuard";
 
 let sharp;
 try { sharp = (await import("sharp")).default; } catch { /* sharp unavailable — skip resize */ }
@@ -19,7 +20,7 @@ export const POST = handler(async (req) => {
   if (action === "build_prompt") return handleBuildPrompt(body);
   if (action === "generate_video") return handleGenerateVideo(body);
   return handleLegacyGenerate(body);
-});
+}, { rateLimit: "video" });
 
 async function loadImage({ imageGcsPath, imageUrl, resizeForAnalysis = false }) {
   let buf;
@@ -61,13 +62,16 @@ async function handleBuildPrompt({ imageGcsPath, imageUrl, mode = "auto", userDe
 
 async function handleGenerateVideo({ visiblePrompt, imageGcsPath, imageUrl, size = "16:9", durationSeconds = 8, version = 1 }) {
   if (!visiblePrompt) return fail("visiblePrompt is required", 400);
+  // Security gate: visiblePrompt can be posted directly (bypassing build_prompt),
+  // and it is sent to the video model ahead of INTEGRITY_RULES.
+  const cleanVisible = assertCleanUserText(visiblePrompt, { field: "visiblePrompt", maxLen: TEXT_LIMITS.scenario });
   let promptImage;
   try {
     ({ promptImage } = await loadImage({ imageGcsPath, imageUrl }));
   } catch (err) {
     return fail(`Could not load source image: ${err.message}`, 400);
   }
-  const promptText = `${visiblePrompt.trim()} ${INTEGRITY_RULES}`;
+  const promptText = `${cleanVisible} ${INTEGRITY_RULES}`;
   const operationName = await startVideoGeneration({ promptImage, promptText, size, durationSeconds });
   return ok({ operationName, version });
 }

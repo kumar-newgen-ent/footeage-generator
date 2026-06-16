@@ -2,6 +2,8 @@ import "server-only";
 import { ok, fail, handler } from "@/lib/http";
 import { uploadBuffer, detectImageMime } from "@/lib/storage";
 import { extractAppearanceDescription } from "@/lib/gemini";
+import { validateAndStripImage } from "@/lib/security/images";
+import { assertCleanUserText, TEXT_LIMITS } from "@/lib/security/promptGuard";
 import fs from "fs/promises";
 import path from "path";
 
@@ -32,17 +34,24 @@ export const POST = handler(async (req) => {
   const role = (form.get("role") || "").trim();
 
   if (!file || typeof file === "string") return fail("No file provided", 400);
-  if (!name) return fail("Name is required", 400);
+  const cleanName = assertCleanUserText(name, { field: "name", maxLen: TEXT_LIMITS.name });
+  if (!cleanName) return fail("Name is required", 400);
   if (!VALID_ROLES.includes(role)) return fail("Invalid role", 400);
 
-  const buffer = Buffer.from(await file.arrayBuffer());
+  // Security: validate the upload (real format/size/dimensions) and strip
+  // metadata (EXIF/XMP) by re-encoding via sharp.
+  const raw = Buffer.from(await file.arrayBuffer());
+  const { buffer, mime: mimeType } = await validateAndStripImage({
+    buffer: raw,
+    mimeType: file.type,
+  });
+
   const id = `custom-${Date.now()}`;
   const storagePath = `pool/${id}.png`;
 
   const { url } = await uploadBuffer(storagePath, buffer);
 
   // Extract appearance description (incl. exact clothing) for generation consistency
-  const mimeType = detectImageMime(buffer);
   const imageBase64 = buffer.toString("base64");
   const appearanceDescription = await extractAppearanceDescription(imageBase64, mimeType);
   console.log(`[pool/upload] appearance extracted for ${name}: ${appearanceDescription.slice(0, 80)}…`);
@@ -52,4 +61,4 @@ export const POST = handler(async (req) => {
   await writePresets(presets);
 
   return ok({ id, name, role, imageUrl: url, gcsPath: storagePath, appearanceDescription });
-});
+}, { rateLimit: "upload" });

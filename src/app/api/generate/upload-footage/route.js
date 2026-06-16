@@ -6,6 +6,8 @@ import { uploadBuffer, downloadBuffer, fetchToBuffer, detectImageMime, paths } f
 import { createClip, getClip, updateClip } from "@/lib/store";
 import { startVideoGeneration, pollVideoOperation } from "@/lib/evolinkVideo";
 import { INTEGRITY_RULES, buildVideoPrompt } from "@/lib/videoPromptBuilder";
+import { validateAndStripImage } from "@/lib/security/images";
+import { assertCleanUserText, TEXT_LIMITS } from "@/lib/security/promptGuard";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -43,7 +45,7 @@ export const POST = handler(async (req) => {
   if (action === "approve_clip") return handleApproveClip(body);
   if (action === "placeholder_video") return handlePlaceholderVideo(body);
   return fail("Unknown action", 400);
-});
+}, { rateLimit: "generate" });
 
 // ─── save ─────────────────────────────────────────────────────────────────────
 
@@ -52,21 +54,26 @@ async function handleSave({ projectId, imageBase64, mimeType, sceneLabel }) {
   if (!imageBase64) return fail("imageBase64 is required", 400);
   if (!mimeType) return fail("mimeType is required", 400);
 
+  // Security: validate the upload (real format/size/dimensions, not the claimed
+  // MIME) and strip metadata (EXIF/XMP) by re-encoding via sharp.
+  const { buffer, mime: cleanMime, ext } = await validateAndStripImage({
+    base64: imageBase64,
+    mimeType,
+  });
+
   const clip = await createClip(projectId, {
     sceneLabel: sceneLabel || undefined,
   });
   if (!clip) return fail("Project not found", 404);
 
-  const ext = extForMime(mimeType);
   const storagePath = `projects/${projectId}/clips/${clip.id}/source.${ext}`;
-  const buffer = Buffer.from(imageBase64, "base64");
   const { gcsPath, url } = await uploadBuffer(storagePath, buffer);
 
   const updated = await updateClip(projectId, clip.id, {
     clipType: "upload_footage",
     sourceImageGcsPath: gcsPath,
     sourceImageUrl: url,
-    sourceImageMime: mimeType,
+    sourceImageMime: cleanMime,
   });
 
   return ok({ clip: updated });
@@ -110,6 +117,8 @@ async function handleBuildPrompt({
 async function handleGenerateVideo({ projectId, clipId, visiblePrompt }) {
   if (!projectId || !clipId) return fail("projectId and clipId are required", 400);
   if (!visiblePrompt) return fail("visiblePrompt is required", 400);
+  // Security gate: visiblePrompt may be posted directly; it precedes INTEGRITY_RULES.
+  const cleanVisible = assertCleanUserText(visiblePrompt, { field: "visiblePrompt", maxLen: TEXT_LIMITS.scenario });
 
   const clip = await getClip(projectId, clipId);
   if (!clip) return fail("Clip not found", 404);
@@ -120,10 +129,10 @@ async function handleGenerateVideo({ projectId, clipId, visiblePrompt }) {
   const mimeType = clip.sourceImageMime || detectImageMime(imageBuffer);
 
   // Full prompt = visible prompt + integrity rules (never shown to user)
-  const fullPrompt = `${visiblePrompt.trim()} ${INTEGRITY_RULES}`;
+  const fullPrompt = `${cleanVisible} ${INTEGRITY_RULES}`;
 
   await updateClip(projectId, clipId, {
-    visiblePrompt: visiblePrompt.trim(),
+    visiblePrompt: cleanVisible,
     fullPrompt,
     status: "In Progress",
   });

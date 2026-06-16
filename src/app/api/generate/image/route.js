@@ -6,6 +6,7 @@ import { uploadBufferToPublicUrl } from "@/lib/evolink";
 import { getClip, listCharacters } from "@/lib/store";
 import { withTimeout } from "@/lib/withTimeout";
 import { GENERATION_TIMEOUT_MS } from "@/lib/constants";
+import { assertCleanUserText, TEXT_LIMITS } from "@/lib/security/promptGuard";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -47,6 +48,9 @@ export const POST = handler(async (req) => {
   if (!prompt || typeof prompt !== "string" || prompt.trim().length < 10) {
     return fail("A valid string prompt is required to generate an image", 400);
   }
+  // Security gate: this prompt is concatenated before the hard headcount /
+  // appearance / outfit constraints — block injection that tries to override them.
+  const cleanPrompt = assertCleanUserText(prompt, { field: "prompt", maxLen: TEXT_LIMITS.description });
 
   const generateFn = provider === "evolink" ? evolinkGenerateImage : geminiGenerateImage;
   console.log(`[generate/image] provider: ${provider}`);
@@ -94,7 +98,7 @@ export const POST = handler(async (req) => {
   // The hard constraint + appearance block are injected HERE at the route level
   // so they apply regardless of whether Gemini or the local fallback built the
   // scene description, and regardless of which image provider is used.
-  let finalPrompt = prompt;
+  let finalPrompt = cleanPrompt;
 
   if (usedChars.length > 0) {
     const count = usedChars.length;
@@ -113,7 +117,7 @@ export const POST = handler(async (req) => {
       .join(" ");
 
     // Scene prompt first, then headcount + appearance — outfit lock appended last for highest weight
-    finalPrompt = `${prompt}\n\n${hardConstraint}\n\n${appearanceLines}`;
+    finalPrompt = `${cleanPrompt}\n\n${hardConstraint}\n\n${appearanceLines}`;
     console.log(`[generate/image] hard constraint + appearance block appended for ${count} character(s)`);
   }
 
@@ -155,8 +159,8 @@ export const POST = handler(async (req) => {
     version,
     url,
     gcsPath,
-    prompt,
+    prompt: cleanPrompt,
     seed: image.seed,
     createdAt: new Date().toISOString(),
   });
-});
+}, { rateLimit: "generate" });

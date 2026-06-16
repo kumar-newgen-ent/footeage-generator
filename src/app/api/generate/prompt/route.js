@@ -7,6 +7,6 @@ export const dynamic = "force-dynamic";
 // body: { characters, scenario, location, customLocation, clipLength, size, styleData }
 export const POST = handler(async (req) => {
   const body = await readJson(req);
-  const promptText = await constructPrompt(body);
+  const promptText = await constructPrompt(body); // user text gated inside constructPrompt
   return ok({ promptText });
-});
+}, { rateLimit: "generate" });
